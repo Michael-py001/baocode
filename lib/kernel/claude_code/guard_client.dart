@@ -84,8 +84,11 @@ class GuardClient {
           address.port,
           timeout: const Duration(seconds: 3),
         );
-        // The guard's first line is the token.
-        socket.write('${address.token}\n');
+        // The guard's first line is the token. Use add(), not write(): a
+        // write() goes through the string encoder's buffer while the
+        // ResumableChannel handshake below uses add() on raw bytes, so the
+        // H<n> frame could overtake the token and be refused.
+        socket.add(utf8.encode('${address.token}\n'));
       } else {
         socket = await Socket.connect(
           InternetAddress(

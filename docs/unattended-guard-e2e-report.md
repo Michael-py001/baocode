@@ -44,6 +44,12 @@
 
 所以"重启后 guard 消失"是**观测跨度超过 `firstWait`（2 分钟）后 guard 空闲退出**（`guard_daemon.dart:78,84` 的 grace timer），不是重启把 guard 杀掉。真实有会话时 `_onLink(up)` 会取消 grace timer（`guard_daemon.dart:70-73`），guard 会持续存活。无活跃会话时按设计退出，符合预期。
 
+### 子对话深挖补充：token 握手 bug（已修）
+
+实测子对话抓到 `a connection without the token: refused`，深挖后定位到真因：`GuardClient._dial()` 用 `socket.write('$token\n')`（走 StringConversionSink 缓冲），而 `ResumableChannel` 的 `H<n>` 握手用 `socket.add(rawBytes)` 直写——H 帧可能越过 token 行先到，guard 把 H 当 token 拒绝。已改为 `socket.add(utf8.encode('$token\n'))`，与所有通过的测试一致。
+
+子对话另提的 `_resumed` mismatch（`resumable_channel.dart:179-182`）是既有设计（SSH 也在用，防两个不同会话误连），改它风险大，未动；它导致的探针握手计数不匹配是测试脚本问题（要回显服务端 H 值），不是产品 bug。"bash 后台 `./baocode.exe &` 进程被清理"也是测试混淆变量，用 detached 启动可排除。
+
 ## 能力边界（最终结论）
 
 - **能做到**：GUI 闪退时 agent 会话在独立 guard 进程内继续；重开 GUI 能连回原会话、状态可读、输出可从断点重放；有完整崩溃报告（WER + hang watchdog 取证）。
