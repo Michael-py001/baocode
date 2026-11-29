@@ -45,6 +45,8 @@ class GuardClient {
   late final ResumableChannel channel = ResumableChannel(
     heartbeat: const Duration(seconds: 5),
     silence: const Duration(seconds: 45),
+    // A restarted guard is a new channel at H0; resync instead of ending.
+    resetOnFreshPeer: true,
   );
   late final RpcPeer peer = RpcPeer(channel.messages, channel.send);
 

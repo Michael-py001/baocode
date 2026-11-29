@@ -148,8 +148,9 @@ void main() async {
               socket.add(frameOf(type, bytes));
             }
           }
-          if (offset < all.length)
+          if (offset < all.length) {
             captured.add(Uint8List.sublistView(all, offset));
+          }
           // The kill control frame is the last thing the test sends.
           if (!clientFrames.isCompleted && captured.length >= 8) {
             final snapshot = Uint8List.fromList(captured.takeBytes());
@@ -168,8 +169,9 @@ void main() async {
           break;
         }
       }
-      if (!clientFrames.isCompleted)
+      if (!clientFrames.isCompleted) {
         clientFrames.complete(captured.takeBytes());
+      }
     });
   }
 
@@ -362,8 +364,12 @@ void main() async {
   );
 
   if (failures > 0) {
-    throw StateError('$failures test(s) failed');
+    print('FAIL: $failures test(s) failed');
+    exit(1);
   }
+  // The fake service holds sockets open; this standalone harness is done, so
+  // end explicitly rather than wait for handles that have no more work.
+  exit(0);
 }
 
 Uint8List frameOf(int type, List<int> payload) {

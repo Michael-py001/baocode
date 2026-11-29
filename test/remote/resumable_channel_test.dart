@@ -230,6 +230,78 @@ void main() {
     expect(await client.ended, ChannelEnd.mismatch);
   });
 
+  test('a fresh peer resyncs an advanced one (resetOnFreshPeer)', () async {
+    // A killed-and-restarted GUI is a brand-new channel at H0; the guard it
+    // reconnects to is long-lived and its counters have already advanced.
+    final advanced = ResumableChannel(resetOnFreshPeer: true);
+    final fresh = ResumableChannel(resetOnFreshPeer: true);
+    final atAdvanced = <String>[];
+    final atFresh = <String>[];
+    final atFirst = <String>[];
+    advanced.messages.listen(atAdvanced.add);
+    fresh.messages.listen(atFresh.add);
+
+    // Bring the advanced channel to a real handshake and make its counters
+    // move, then replace it with a fresh channel on the same link.
+    final first = ResumableChannel(resetOnFreshPeer: true);
+    first.messages.listen(atFirst.add);
+    final firstPipe = MemoryPipe();
+    unawaited(first.attach(firstPipe.a));
+    unawaited(advanced.attach(firstPipe.b));
+    await until(() => first.linked && advanced.linked);
+    advanced.send('before restart');
+    await until(() => atFirst.contains('before restart'));
+    first.close();
+    firstPipe.cut();
+    await settle();
+    expect(advanced.isClosed, isFalse);
+
+    // The fresh peer knows nothing: attach with an empty channel.
+    final pipe = MemoryPipe();
+    unawaited(fresh.attach(pipe.a));
+    unawaited(advanced.attach(pipe.b));
+    await until(() => fresh.linked && advanced.linked);
+    expect(advanced.isClosed, isFalse);
+
+    fresh.send('after restart');
+    advanced.send('welcome back');
+    await until(() => atFresh.contains('welcome back'));
+    await until(() => atAdvanced.contains('after restart'));
+    advanced.close();
+    fresh.close();
+  });
+
+  test('both advanced sides converge when their H lines cross', () async {
+    // Each side writes its stale H on attach; neither count reconciles. With
+    // resetOnFreshPeer both must converge to a live link, not hang or end.
+    final a = ResumableChannel(resetOnFreshPeer: true);
+    final b = ResumableChannel(resetOnFreshPeer: true);
+    final atB = <String>[];
+    b.messages.listen(atB.add);
+
+    final warm = ResumableChannel();
+    final warmPipe = MemoryPipe();
+    unawaited(warm.attach(warmPipe.a));
+    unawaited(a.attach(warmPipe.b));
+    await until(() => warm.linked && a.linked);
+    warm.send('spin up');
+    await settle();
+    warm.close();
+    warmPipe.cut();
+    await settle();
+
+    final pipe = MemoryPipe();
+    unawaited(a.attach(pipe.a));
+    unawaited(b.attach(pipe.b));
+    await until(() => a.linked && b.linked);
+    expect(a.isClosed, isFalse);
+    expect(b.isClosed, isFalse);
+    a.send('still alive');
+    await until(() => atB.contains('still alive'));
+    a.close();
+    b.close();
+  });
+
   test('more kept while unlinked than allowed: ended', () async {
     final client = ResumableChannel(maxUnlinked: 100);
     client.send('x' * 60);

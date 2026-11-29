@@ -55,6 +55,7 @@ class ResumableChannel {
     this.heartbeat = const Duration(seconds: 5),
     this.silence = const Duration(seconds: 30),
     this.maxUnlinked = 128 << 20,
+    this.resetOnFreshPeer = false,
   });
 
   final Duration heartbeat;
@@ -63,6 +64,16 @@ class ResumableChannel {
   /// How many characters of messages, not yet acknowledged, are kept while
   /// unlinked; past it the channel ends ([ChannelEnd.overflow]).
   final int maxUnlinked;
+
+  /// When true, a peer that starts a brand-new channel resynchronises this
+  /// one instead of ending it as a [ChannelEnd.mismatch]. Off by default so
+  /// SSH's "a different session must not reconnect here" guard is unchanged.
+  ///
+  /// The guard and its GUI client turn this on: a killed-and-restarted GUI is
+  /// a new process, hence a fresh channel saying `H0`, while the long-lived
+  /// guard's counters have already advanced. Without this, both sides end
+  /// with a mismatch and the guard stops, defeating crash recovery.
+  final bool resetOnFreshPeer;
 
   /// The bridge's word that it found no session to resume.
   static const goneLine = 'BAOCODE-GONE';
@@ -175,18 +186,48 @@ class ResumableChannel {
     return true;
   }
 
+  /// Forgets all counters, as if this channel had just been constructed.
+  /// Used when a brand-new peer restarts against a long-lived one: their
+  /// counts can never be reconciled, so both start from zero. Streams and
+  /// subscriptions are left alone, only message counts are dropped.
+  void _reset() {
+    _acked = 0;
+    _received = 0;
+    _ackedReceived = 0;
+    _unacked.clear();
+    _unackedLength = 0;
+  }
+
   /// [link]'s handshake: the other side has had [count] of ours.
   void _resumed(_Link link, int count) {
-    if (!_ackTo(count)) {
+    if (_ackTo(count)) {
+      link.goLive();
+      _relayUnacked(link);
+      return;
+    }
+    if (!resetOnFreshPeer) {
       _end(ChannelEnd.mismatch);
       return;
     }
-    link.live = true;
-    // A copy: a write failing drops the link, which may end the channel.
+    // A count we cannot acknowledge means one side restarted: a killed GUI
+    // sends H0 against a guard whose counters moved, or a fresh channel meets
+    // the stale H the other wrote on attach. Either way the counts can never
+    // be reconciled, so both sides converge on a brand-new channel at zero.
+    // Resetting symmetrically (rather than waiting for a corrected H) makes
+    // this converge even when the two H lines cross in either order. The
+    // token gate already keeps strangers out of the guard's socket.
+    _reset();
+    link.goLive();
+    link.writeHandshake();
+    _relayUnacked(link);
+  }
+
+  /// Sends what the peer has not had yet. A copy: a write failing drops the
+  /// link, which may end the channel.
+  void _relayUnacked(_Link link) {
     for (final message in [..._unacked]) {
       link.writeMessage(message);
     }
-    if (!_links.isClosed) _links.add(true);
   }
 
   void _receive(_Link link, String line) {
@@ -226,6 +267,19 @@ class _Link {
   bool live = false;
   bool _stopped = false;
 
+  /// Says how many of the peer's messages we have had, as a handshake H line.
+  void writeHandshake() {
+    _write('H${_channel._received}\n');
+  }
+
+  /// Completes the handshake and announces it to listeners.
+  void goLive() {
+    if (live) return;
+    live = true;
+    final links = _channel._links;
+    if (!links.isClosed) links.add(true);
+  }
+
   void start() {
     _heard.start();
     _subscription = _link.input.listen(
@@ -234,7 +288,7 @@ class _Link {
       onError: (Object _) => _channel._drop(this),
       cancelOnError: true,
     );
-    _write('H${_channel._received}\n');
+    writeHandshake();
     _timer = Timer.periodic(_channel.heartbeat, (_) => _tick());
   }
 

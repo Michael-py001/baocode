@@ -37,12 +37,11 @@ void main() {
       });
       await Future<void>.delayed(const Duration(seconds: 2));
 
-      // One channel for the whole test: reconnect swaps only the socket so
-      // ResumableChannel's counts stay valid (matching GuardClient).
-      final channel = ResumableChannel();
-      final peer = RpcPeer(channel.messages, channel.send);
-
-      Future<Socket> link() async {
+      // Each link gets its OWN ResumableChannel + RpcPeer, just like a real
+      // GUI restart: the new process knows nothing about the old channel's
+      // counters. The guard must resync (resetOnFreshPeer) instead of ending
+      // with a handshake mismatch.
+      Future<(Socket, ResumableChannel, RpcPeer)> link() async {
         final address = await GuardListener.readAddress(dir.path);
         expect(address, isNotNull);
         final socket = await Socket.connect(
@@ -51,6 +50,14 @@ void main() {
         );
         socket.add(utf8.encode('${address.token}\n'));
         await Future<void>.delayed(const Duration(milliseconds: 200));
+        // A fast heartbeat makes the client ACK the guard's reply before the
+        // simulated crash, advancing the guard's _acked past zero — the exact
+        // state that made a fresh H0 client end in mismatch before the fix.
+        final channel = ResumableChannel(
+          heartbeat: const Duration(milliseconds: 100),
+          resetOnFreshPeer: true,
+        );
+        final peer = RpcPeer(channel.messages, channel.send);
         unawaited(
           channel.attach(
             ChannelLink(
@@ -61,10 +68,10 @@ void main() {
           ),
         );
         await Future<void>.delayed(const Duration(milliseconds: 300));
-        return socket;
+        return (socket, channel, peer);
       }
 
-      Future<Map<String, Object?>> openSession(String id) => peer
+      Future<Map<String, Object?>> openSession(RpcPeer peer, String id) => peer
           .request(GuardProtocol.sessionOpen, {
             'options': {
               'cwd': Directory.current.path,
@@ -76,10 +83,12 @@ void main() {
           })
           .then((a) => a is Map ? a.cast<String, Object?>() : const {});
 
-      var socket = await link();
+      var (socket, channel, peer) = await link();
       const id = 'reattach-probe';
-      final first = await openSession(id);
+      final first = await openSession(peer, id);
       expect(first['reused'], false);
+      // Let a heartbeat ACK flow so the guard's counters advance.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
 
       // The first open constructs a fresh engine (reused:false). The engine
       // may need credentials to emit messages, so identity is proven below
@@ -87,11 +96,13 @@ void main() {
 
       // Simulate a GUI crash: drop the socket, no session/close.
       socket.destroy();
+      channel.close();
+      peer.close();
       await Future<void>.delayed(const Duration(seconds: 1));
 
-      // Reconnect and reopen the same id.
-      socket = await link();
-      final second = await openSession(id);
+      // A brand-new GUI: fresh channel/peer, reconnect and reopen the id.
+      (socket, channel, peer) = await link();
+      final second = await openSession(peer, id);
       expect(second['reused'], true);
 
       // Session state is still running, not interrupted: the rebuild path
@@ -105,6 +116,10 @@ void main() {
       ) as Map;
       expect(record['status'], GuardSessionStatus.running.wireName);
       expect(record['interrupted'], false);
+
+      // The guard survived the fresh-channel handshake (did not mismatch and
+      // end cleanly, which would have removed its address file).
+      expect(await GuardListener.isListening(dir.path), isTrue);
 
       peer.close();
       channel.close();
