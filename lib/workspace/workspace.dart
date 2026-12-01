@@ -33,6 +33,8 @@ import 'project_workspace.dart';
 import 'temp_folder_stub.dart' if (dart.library.io) 'temp_folder_io.dart';
 import 'welcome.dart';
 
+part 'guard_restore.dart';
+
 /// The arrangement of the project and its conversation in the window.
 enum WorkspaceLayout { chat, ide }
 
@@ -4167,38 +4169,6 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       resumes.hit(sessionId: id, resetsAt: at);
     } else if (ran) {
       resumes.remove(id);
-    }
-  }
-
-  /// Reopens conversations the guard still has alive (or interrupted), so a
-  /// GUI that crashed and restarted picks their streams back up instead of
-  /// showing them idle.
-  Future<void> _restoreGuardSessions() async {
-    final client = GuardConnection.instance;
-    if (client == null) return;
-    await client.connect();
-    final List<Map<String, Object?>> live;
-    try {
-      live = await client.listSessions();
-    } on Object {
-      // No guard listening yet: nothing to restore; it may attach later.
-      return;
-    }
-    for (final record in live) {
-      final status = GuardSessionStatus.fromWire('${record['status']}');
-      if (status != GuardSessionStatus.running &&
-          status != GuardSessionStatus.interrupted) {
-        continue;
-      }
-      final id = record['id'];
-      if (id is! String) continue;
-      final thread = _threads
-          .where((thread) => thread.record?.id == id)
-          .firstOrNull;
-      if (thread == null || _disposed) continue;
-      // Selecting opens the session lazily; startClaude routes the built-in
-      // core to the guard, which resumes the same conversation there.
-      select(thread);
     }
   }
 

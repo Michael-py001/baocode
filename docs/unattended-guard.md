@@ -49,7 +49,26 @@ BaoCode GUI ──IPC──> bao-guard.exe ──RPC over socket──> baocode-
 - ConPTY 终端：GUI 进程内的 `CreateProcessW` 改为经 `baocode_spawn.dll` 的 `spawn_seh`（可选加载，DLL 缺失时回退原调用），注入异常被 `__except` 接住、终端启动失败而非 GUI 崩溃。`windows/runner/window_channel.cpp` 的 open editor 同样改走 `spawn_seh`。
 - GUI 侧主要进程创建点已切到 guard 的 spawn RPC（经 C++ 服务）：Claude CLI、Haiku、LSP、MCP probe、DAP、local_run、git 状态/remote、powershell 证书、shell 命令、更新器（含 detached）等；guard 不可用时一律回退原 `dart:io`，保证功能可用。
 - 残留的裸调用：`Process.runSync` 两处（apiKeyHelper、同步文件索引）无法改异步，按约定保持本地；原生 runner 的 `StartGuard()` 本身已 SEH 保护。`packages/bao_agent` 的 6 处子进程在内置核心路径下跑在 guard 进程内，CLI/Haiku/DartCore 回退路径已由 GUI 侧 seam 覆盖。
-- 本改动较大，先在 fork 自用，后续 upstream 需拆分。
+- 守护只装在自家 fork；方案见下节，用 merge 与上游共存，不再拆分。
+
+## 与上游同步（fork 自用）
+
+仓库关系：`origin` 是自家 fork（`Michael-py001/baocode`，带守护、自己打包），`origin-fork` 是上游（`baocode-dev/baocode`）。守护已合进自家 `main`；`origin-fork/main` 保持纯净，作为同步参照。
+
+硬约束：守护提交只 push 到 `origin`，**永不 push 到 `origin-fork`**。看自家特有的提交用 `git log origin-fork/main..main`。
+
+同步步骤（一次性开启 rerere：`git config rerere.enabled true`，重复冲突只解一次）：
+
+```bash
+git fetch origin-fork
+git merge origin-fork/main      # 用 merge，不用 rebase：不重写已发布的守护提交
+# 解冲突 → 跑验证 → push 到 origin
+git push origin main
+```
+
+解冲突提示：冲突集中在 `lib/main.dart` 和 `lib/workspace/workspace.dart` 的 import 区与那两处调用行；守护逻辑已分别收进 `lib/kernel/claude_code/guard_bootstrap.dart` 和 `lib/workspace/guard_restore.dart`（part 文件），上游不会碰它们。合并时保留一行 `attachGuard();` 和一行 `if (!kIsWeb) unawaited(_restoreGuardSessions());` 即可。其余 spawn 点大多是 `Process.start` → `startGuardedProcess` 的单行替换。
+
+打包：从自家 `main` 跑 `dart run tool/build_windows.dart` 得到带守护的包；上游分支构建出的包没有守护，二者靠运行时回退（`GuardConnection.instance` 为 null / `isAvailable()` 为 false 时走原 `dart:io`）共存，不需要为上游剥离代码。
 
 ## 根治
 
