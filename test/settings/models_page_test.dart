@@ -958,6 +958,74 @@ void main() {
     expect(find.text('Authentication'), findsNothing);
   });
 
+  testWidgets('Gemini-compatible protocol can be picked on a provider and '
+      'per model, with /v1beta hints and Gemini badge', (tester) async {
+    await providers.save(
+      const ModelProvider(
+        id: 'gw',
+        name: 'Relay',
+        protocol: ProviderProtocol.openaiResponses,
+        baseUrl: 'https://relay.example',
+        models: [ProviderModel(id: 'gemini-4-carbon')],
+      ),
+    );
+    await pump(tester);
+    await tester.tap(find.text('Relay'));
+    await tester.pumpAndSettle();
+
+    // Pick Gemini-compatible on the model in Edit Model dialog.
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is IdeActionButton && widget.tooltip == 'More Actions',
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit…'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ModelEditDialog), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ModelEditDialog),
+        matching: find.text('As the upstream (OpenAI Responses)'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gemini-compatible').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'https://relay.example/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(
+      providers.provider('gw')!.models.single.protocol,
+      ProviderProtocol.gemini,
+    );
+    expect(find.text('Gemini'), findsOneWidget);
+
+    // Switch the provider's own protocol to Gemini-compatible too.
+    await tester.tap(find.text('OpenAI Responses'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gemini-compatible').last);
+    await tester.pumpAndSettle();
+    expect(providers.provider('gw')!.protocol, ProviderProtocol.gemini);
+    expect(find.textContaining('/v1beta'), findsWidgets);
+    // Custom URLs shows Gemini's {model} endpoint preview.
+    await tester.tap(find.text('Custom URLs'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'https://relay.example/v1beta/models/{model}:streamGenerateContent?alt=sse',
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('a ChatGPT upstream\'s models have no endpoint of their own', (
     tester,
   ) async {
@@ -1104,19 +1172,20 @@ void main() {
     expect(provider.models.single.protocol, isNull);
   });
 
-  testWidgets('deleting an upstream asks first, and takes its key', (
-    tester,
-  ) async {
+  testWidgets('deleting an upstream is in the header, asks first, '
+      'and takes its key (#429)', (tester) async {
     await providers.save(const ModelProvider(id: 'gw', name: 'Gateway'));
     await providers.setKey('gw', 'sk');
     await pump(tester);
     await tester.tap(find.text('Gateway'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Advanced'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Delete Upstream').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete Upstream').last);
+    // Visible right beside the title without expanding Advanced.
+    expect(find.text('Delete Upstream'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Delete Upstream')).dy,
+      lessThan(tester.getTopLeft(find.text('Connection')).dy),
+    );
+    await tester.tap(find.text('Delete Upstream'));
     await tester.pumpAndSettle();
     expect(find.text('Delete “Gateway”?'), findsOneWidget);
     await tester.tap(find.text('Delete'));
@@ -1126,9 +1195,8 @@ void main() {
     expect(find.text('Add Upstream'), findsWidgets);
   });
 
-  testWidgets('an Antigravity upstream is deleted at its foot, no advanced', (
-    tester,
-  ) async {
+  testWidgets('an Antigravity upstream is deleted in the header, no advanced '
+      'or duplicate', (tester) async {
     await providers.save(
       const ModelProvider(
         id: 'agy',
@@ -1140,17 +1208,21 @@ void main() {
     await tester.tap(find.text('Antigravity'));
     await tester.pumpAndSettle();
     expect(find.text('Advanced'), findsNothing);
-    await tester.ensureVisible(find.text('Delete Upstream').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete Upstream').last);
+    expect(find.text('Duplicate Upstream'), findsNothing);
+    expect(find.text('Delete Upstream'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Delete Upstream')).dy,
+      lessThan(tester.getTopLeft(find.text('Connection')).dy),
+    );
+    await tester.tap(find.text('Delete Upstream'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(providers.providers, isEmpty);
   });
 
-  testWidgets('an upstream duplicated: its models, settings and key, '
-      'opened in its place (#177)', (tester) async {
+  testWidgets('an upstream duplicated from the header: its models, settings '
+      'and key, opened in its place (#177, #429)', (tester) async {
     await providers.save(
       const ModelProvider(
         id: 'gw',
@@ -1164,11 +1236,17 @@ void main() {
     await pump(tester);
     await tester.tap(find.text('Gateway'));
     await tester.pumpAndSettle();
+    expect(find.text('Duplicate Upstream'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Duplicate Upstream')).dy,
+      lessThan(tester.getTopLeft(find.text('Connection')).dy),
+    );
+    // Not duplicated under Advanced.
     await tester.tap(find.text('Advanced'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Duplicate Upstream').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Duplicate Upstream').last);
+    expect(find.text('Duplicate Upstream'), findsOneWidget);
+    expect(find.text('Delete Upstream'), findsOneWidget);
+    await tester.tap(find.text('Duplicate Upstream'));
     await tester.pumpAndSettle();
     final copy = providers.providers.last;
     expect(copy.id, isNot('gw'));
@@ -1179,6 +1257,22 @@ void main() {
     expect(await providers.key(copy.id), 'sk');
     expect(find.text('Gateway Copy'), findsWidgets);
     expect(providers.provider('gw'), isNotNull);
+  });
+
+  testWidgets('a magpie upstream has Delete in the header, no Duplicate, '
+      'and narrow widths stack cleanly (#429)', (tester) async {
+    await providers.save(Magpie.provider('magpie'));
+    await pump(tester);
+    tester.view.physicalSize = const Size(420, 1200);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('magpie'));
+    await tester.pumpAndSettle();
+    expect(find.text('Duplicate Upstream'), findsNothing);
+    expect(find.text('Delete Upstream'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Delete Upstream')).dy,
+      lessThan(tester.getTopLeft(find.text('Connection')).dy),
+    );
   });
 
   testWidgets('the models gone upstream are removed at once, asked first, '

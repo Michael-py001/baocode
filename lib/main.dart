@@ -24,6 +24,7 @@ import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/chat_width.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
+import 'chat/message_times.dart';
 import 'chat/user_message_style.dart';
 import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
@@ -41,6 +42,9 @@ import 'diagnostics/diagnostics_upload.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/explorer_compact_folders.dart';
+import 'ide/file_encoding.dart';
+import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import 'ide/git/git_repository.dart';
 import 'ide/git/repository_scan.dart';
 import 'ide/language_mode.dart';
@@ -48,6 +52,7 @@ import 'ide/lsp/language_features.dart';
 import 'ide/lsp/lsp_process.dart';
 import 'ide/lsp/packs/language_packs.dart';
 import 'ide/terminal/pty.dart';
+import 'ide/terminal/terminal_clipboard.dart' show TerminalCopyOnSelection;
 import 'ide/terminal/terminal_colors.dart';
 import 'ide/terminal/terminal_instance.dart';
 import 'icons/emoji_sheet.dart';
@@ -98,6 +103,7 @@ import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
+import 'remote/remote_location.dart';
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
@@ -176,7 +182,7 @@ Future<void> main(List<String> arguments) async {
     final crashFolders = platformCrashReportFolders();
     EventLog.current = EventLog(
       DataDirectory.current.logsDir,
-      crashSince: (since) => crashReportSince(crashFolders, since),
+      crashSince: (since) => crashReportSinceAsync(crashFolders, since),
     );
     watchExit(DataDirectory.current.logsDir);
   }
@@ -203,7 +209,10 @@ Future<void> main(List<String> arguments) async {
   // they change on disk.
   final files = kIsWeb ? null : SettingsFiles.instance;
   await files?.load();
-  if (files != null) keepLanguageModes(files.storage);
+  if (files != null) {
+    keepLanguageModes(files.storage);
+    keepFileEncodings(files.storage);
+  }
   files?.watch();
   if (files != null) {
     // Settings → Network: the proxy every request and Claude Code go
@@ -234,7 +243,9 @@ Future<void> main(List<String> arguments) async {
     unawaited(ResumeAfterReset.current.load());
   }
   final workspace = Workspace(
-    preferences: PreferenceStore.file(),
+    preferences: kIsWeb
+        ? PreferenceStore.file()
+        : PreferenceStore.file(null, true),
     // Beside state.json: written as the user types.
     drafts: kIsWeb
         ? null
@@ -250,6 +261,16 @@ Future<void> main(List<String> arguments) async {
     // A new user: ~/BaoCode, and the demo conversation there.
     welcome: kIsWeb ? null : Welcome.io(),
   )..load();
+  // Wire saved SSH servers and the active remote host before any background
+  // remote session listing starts during `workspace.load()`, so startup
+  // restores never race `WorkbenchState.initState()` and pop 2FA dialogs for
+  // background hosts.
+  SshHosts.instance.savedServers = () => workspace.sshServers;
+  SshHosts.instance.activeHost = () {
+    final location = workspace.current?.project.path;
+    return (location == null ? null : RemoteLocation.hostOf(location)) ??
+        workspace.sidebarHost;
+  };
   // The conversations' titles and projects, kept with their calls.
   UsageLedger.titleOf = (session) => switch (workspace.threads
       .where((thread) => thread.id == session)
@@ -334,6 +355,7 @@ Future<void> main(List<String> arguments) async {
           ),
     hasTray: () =>
         AttentionSettings.parse(files?.settings.values ?? const {}).tray,
+    ensureTray: () => ChannelAttentionHost.instance.ensureTray(),
   );
   await windows.start();
   // The `code` command of the remote hosts' terminals (see ServerCli).
@@ -667,6 +689,11 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[SidebarTimes.settingKey],
   );
+  // Settings → Appearance: whether conversation messages show their times.
+  MessageTimes.follow(
+    files.settings,
+    () => files.settings[MessageTimes.settingKey],
+  );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance
@@ -702,9 +729,20 @@ void followSettingsFiles(SettingsFiles files) {
   EditorWordWrap.follow(files.settings);
   // Whether the code editors show their minimap.
   EditorMinimap.follow(files.settings);
+  // Whether the explorer compresses single-child folders into one row.
+  ExplorerCompactFolders.follow(files.settings);
+  // Default file character encoding (`files.encoding`) and auto-guessing.
+  FileEncodingSettings.follow(files.settings);
+  // Whether selecting text in a terminal copies it to the clipboard.
+  TerminalCopyOnSelection.follow(files.settings);
   // settings.json's git.autofetchInterval: seconds between background
   // fetches of the current branch's remote (180 s by default, 0 for off).
   GitAutoFetchSetting.follow(files.settings);
+  // settings.json's git.commitMessagePrompt: custom rules for Generate Commit
+  // Message, read each time a commit message is generated.
+  CommitMessagePromptSetting.current = () => CommitMessagePromptSetting.parse(
+    files.settings[CommitMessagePromptSetting.settingKey],
+  );
 }
 
 /// The app's updates (lib/update/): looked for as settings.json's
@@ -954,6 +992,9 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
       appExit(updating ? 'quit to update' : 'quit');
+      // The line that says how the run ended, on the disk before it goes:
+      // the next run reads it to tell a quit from a kill.
+      EventLog.current?.flush();
       return AppExitResponse.exit;
     },
   );

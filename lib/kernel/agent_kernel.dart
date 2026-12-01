@@ -254,7 +254,8 @@ abstract interface class ReportsUsage {
 
   /// Asks for the account's usage now, rather than wait for a reply to
   /// report it; the limits come as [StatsReported], in every session.
-  Future<void> refreshUsage();
+  /// When [force] is `true`, bypasses any freshness cooldown.
+  Future<void> refreshUsage({bool force = false});
 }
 
 /// Tells when the account's usage limit, hit, resets: the agent stopped
@@ -373,6 +374,16 @@ abstract interface class LoadsHistory {
   /// Reads some more of it, before what was ([HistoryPrepended]). Asked
   /// again meanwhile, it is the same reading.
   Future<void> loadEarlier();
+
+  /// Searches unloaded earlier turns (before what is loaded) for [pattern]
+  /// using the session's turn index. Returns matching turns oldest first.
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  );
+
+  /// Loads earlier history back at least through the turn starting at
+  /// [promptUuid] (or all remaining history if not found).
+  Future<void> loadUntil(String promptUuid);
 }
 
 /// Uses MCP servers, and lets the user see and manage them.
