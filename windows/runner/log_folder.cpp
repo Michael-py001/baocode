@@ -14,7 +14,11 @@
 namespace log_folder {
 namespace {
 
+#ifdef BAOCODE_PRO
+constexpr wchar_t kSettingsKey[] = L"Software\\BaoCodePro";
+#else
 constexpr wchar_t kSettingsKey[] = L"Software\\BaoCode";
+#endif
 constexpr wchar_t kFolderValue[] = L"LogsFolder";
 
 // Windows' own lock, not std::mutex: built with MSVC 14.40 or later, a
@@ -133,6 +137,25 @@ std::wstring Path() {
 
 void AppendExit(const char* how) {
   crash_report::AppendExit(Path(), how);
+}
+
+void AppendEvent(const char* category, const char* message) {
+  const std::wstring logs = Path();
+  if (logs.empty()) {
+    return;
+  }
+  FILE* out = nullptr;
+  // Binary: a line ends in \n alone, as Flutter's do.
+  if (_wfopen_s(&out, (logs + L"\\events.log").c_str(), L"ab") != 0 ||
+      out == nullptr) {
+    return;
+  }
+  SYSTEMTIME now = {};
+  ::GetLocalTime(&now);
+  std::fprintf(out, "%04u-%02u-%02uT%02u:%02u:%02u.%03u [%s] %s\n",
+               now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+               now.wSecond, now.wMilliseconds, category, message);
+  std::fclose(out);
 }
 
 }  // namespace log_folder

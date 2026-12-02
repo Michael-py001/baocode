@@ -12,7 +12,7 @@ import 'guard_client.dart' show GuardClient;
 import 'guard_options.dart' show guardEngineOptions;
 
 class GuardTransport implements ClaudeCodeTransport {
-  GuardTransport._(this._client, this.sessionId);
+  GuardTransport._(this._client, this.sessionId, this._options, this.log);
 
   final GuardClient _client;
   final String sessionId;
@@ -23,12 +23,13 @@ class GuardTransport implements ClaudeCodeTransport {
 
   static Future<ClaudeCodeTransport> start(
     GuardClient client,
-    ClaudeLaunch launch,
-  ) async {
+    ClaudeLaunch launch, {
+    void Function(String message)? log,
+  }) async {
     final options = await guardEngineOptions(launch);
     final answer = await client.openSession(options);
     final id = '${answer['id'] ?? ''}';
-    final transport = GuardTransport._(client, id);
+    final transport = GuardTransport._(client, id, options, log ?? ((_) {}));
     transport._subscription = client.messages
         .where((message) => message['sessionId'] == id)
         .listen(
@@ -79,8 +80,27 @@ class GuardTransport implements ClaudeCodeTransport {
       );
       return;
     }
-    unawaited(_client.send(sessionId, message));
+    unawaited(_send(message));
   }
+
+  /// Sends to the guard's session, reopening it first when the guard no
+  /// longer has one: a guard that was killed and started again knows nothing
+  /// of the sessions the last one held, and would drop the message without a
+  /// word, leaving the turn spinning.
+  Future<void> _send(Map<String, Object?> message) async {
+    final accepted = await _client.send(sessionId, message);
+    if (accepted) return;
+    log('session $sessionId is gone from the guard; reopening it');
+    try {
+      await _client.openSession(_options);
+      await _client.send(sessionId, message);
+    } on Object catch (error) {
+      log('could not reopen session $sessionId: $error');
+    }
+  }
+
+  final void Function(String message) log;
+  final Map<String, Object?> _options;
 
   @override
   void close() {

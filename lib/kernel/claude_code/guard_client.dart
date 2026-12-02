@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:bao_agent/bao_agent.dart' show newUuid;
 import 'package:bao_remote/guard.dart'
     show GuardAddress, GuardListener, GuardProtocol, SpawnClient;
@@ -14,6 +15,7 @@ import 'package:bao_remote/protocol.dart'
     show ChannelLink, ResumableChannel, RpcPeer;
 
 import 'guard_process.dart' show GuardProcess, GuardRunResult, GuardStdin;
+import '../../platform/event_log.dart' show appEvent;
 
 /// The one client the app uses, so all sessions share a single connection
 /// and a single reconnect loop. Data dir is set once at startup from the
@@ -29,9 +31,18 @@ abstract final class GuardConnection {
   static GuardClient? get instance {
     final dir = _dataDir;
     if (dir == null) return null;
-    return _instance ??= GuardClient(dir)..listen();
+    // Into events.log under [guard]: a guard that will not attach, or had to
+    // be started again, is otherwise invisible (it has no window of its own).
+    return _instance ??= GuardClient(
+      dir,
+      log: (line) => appEvent('guard', line),
+    )..listen();
   }
 }
+
+/// The Windows runner's own calls (windows/runner/app_windows.cpp): starting
+/// a guard again once the one a run began with is gone.
+const _windowsChannel = MethodChannel('baocode/windows');
 
 /// Connects to the guard and exposes its session RPCs. Reconnects with a
 /// simple backoff; `ResumableChannel` replays anything unacknowledged.
@@ -73,6 +84,22 @@ class GuardClient {
       return;
     }
     _backoffMs = 0;
+  }
+
+  /// Whether a link to the guard is up now.
+  bool get isLinked => _socket != null;
+
+  /// Connects and waits at most [limit]; false when no guard answered in
+  /// time. The retry loop goes on in the background either way, so a guard
+  /// that starts a moment later is still picked up.
+  Future<bool> connectWithin(Duration limit) async {
+    if (_closed) return false;
+    if (isLinked) return true;
+    final connected = await connect()
+        .timeout(limit, onTimeout: () {})
+        .then((_) => isLinked);
+    if (!connected) _scheduleRetry();
+    return connected;
   }
 
   Future<bool> _dial() async {
@@ -135,11 +162,46 @@ class GuardClient {
     if (!_closed) _scheduleRetry();
   }
 
+  /// How many dials in a row have failed: the guard is gone, not slow.
+  int _failures = 0;
+
+  /// After this many failed dials the guard is asked for again through the
+  /// Windows runner (main.cpp's start, app_windows.cpp's "startGuard").
+  static const _failuresBeforeRestart = 4;
+
   void _scheduleRetry() {
     _retry?.cancel();
     final delay = Duration(milliseconds: _backoffMs);
     _backoffMs = (_backoffMs == 0 ? 500 : _backoffMs * 2).clamp(0, 10000);
-    _retry = Timer(delay, () => unawaited(connect()));
+    _retry = Timer(delay, () => unawaited(_retryNow()));
+  }
+
+  Future<void> _retryNow() async {
+    await connect();
+    if (isLinked) {
+      _failures = 0;
+      return;
+    }
+    if (++_failures == _failuresBeforeRestart) _askForGuard();
+  }
+
+  /// Asks the Windows runner to start a guard: the one this run started with
+  /// died, was killed, or ended after its grace. Only Windows has the
+  /// native start (main.cpp's StartGuard); elsewhere the guard is the app's
+  /// own child and its death is the app's to handle.
+  void _askForGuard() {
+    if (!Platform.isWindows) return;
+    unawaited(
+      _windowsChannel
+          .invokeMethod<int>('startGuard')
+          .then((result) {
+            log('asked for a guard: start result $result');
+          })
+          .catchError((Object error) {
+            log('could not ask for a guard: $error');
+            return null;
+          }),
+    );
   }
 
   /// Live child processes, keyed by the id sent with process/start.
@@ -175,16 +237,60 @@ class GuardClient {
     );
   }
 
+  /// Opens (or reattaches) a session in the guard. A guard being replaced
+  /// when the app starts answers nothing on the link that caught it: one
+  /// timeout, one fresh link, one more ask.
   Future<Map<String, Object?>> openSession(Map<String, Object?> options) async {
-    final answer = await peer.request(GuardProtocol.sessionOpen, {
-      'options': options,
-    });
-    return answer is Map ? answer.cast<String, Object?>() : const {};
+    final where = '${options['resume'] ?? options['sessionId'] ?? 'new'}';
+    log('opening session $where');
+    Object? first;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final answer = await peer
+            .request(GuardProtocol.sessionOpen, {'options': options})
+            .timeout(const Duration(seconds: 15));
+        final map = answer is Map
+            ? answer.cast<String, Object?>()
+            : <String, Object?>{};
+        log('session $where ${map['reused'] == true ? 'reused' : 'opened'}');
+        return map;
+      } on Object catch (error) {
+        first ??= error;
+        log('session/open for $where failed: $error');
+        if (attempt == 0) {
+          // The link that caught a guard on its way out is dead too: a new
+          // one finds what is listening now.
+          await _redial();
+        }
+      }
+    }
+    throw first!;
   }
 
-  Future<void> send(String sessionId, Map<String, Object?> message) => peer
-      .request(GuardProtocol.sessionSend, {'id': sessionId, 'message': message})
-      .then((_) {});
+  /// Drops the link there is and dials again: a new peer, since a closed one
+  /// refuses every later call.
+  Future<void> _redial() async {
+    _retry?.cancel();
+    try {
+      await _socket?.close();
+    } on Object {
+      // Gone already.
+    }
+    _socket = null;
+    channel.detach();
+    await connectWithin(const Duration(seconds: 5));
+  }
+
+  Future<bool> send(String sessionId, Map<String, Object?> message) async {
+    final answer = await peer.request(GuardProtocol.sessionSend, {
+      'id': sessionId,
+      'message': message,
+    });
+    // False: the guard has no session by that id any more (it was killed and
+    // another started, or the session was closed). The caller reopens it;
+    // dropping the message silently leaves a turn spinning forever.
+    return answer is Map && answer['ok'] == true;
+  }
 
   /// Answers a control request the guard is waiting on.
   Future<void> answerControl(

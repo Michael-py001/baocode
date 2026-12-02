@@ -16,6 +16,7 @@ add_executable(${BINARY_NAME} WIN32
   "drag_source.cpp"
   "drop_target.cpp"
   "flutter_window.cpp"
+  "guard_launch.cpp"
   "hang_watchdog.cpp"
   "log_folder.cpp"
   "login_window.cpp"
@@ -45,6 +46,14 @@ target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
 # The spawn shim is compiled into the runner itself (bootstrap must not depend
 # on a DLL import); it declares its symbols locally, not as dllimport.
 target_compile_definitions(${BINARY_NAME} PRIVATE "BAOCODE_SPAWN_SHIM_LOCAL")
+
+# The Pro build is a separate install beside the upstream BaoCode: its own
+# mutex, registry state and window title (see main.cpp/app_windows.cpp).
+# Flutter's --dart-define does not reach CMake, so the build script passes
+# this as an environment variable.
+if("$ENV{BAOCODE_PRO}" STREQUAL "1")
+  target_compile_definitions(${BINARY_NAME} PRIVATE "BAOCODE_PRO")
+endif()
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MAJOR=${FLUTTER_VERSION_MAJOR}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MINOR=${FLUTTER_VERSION_MINOR}")

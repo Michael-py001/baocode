@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "attention.h"
+#include "guard_launch.h"
 #include "utils.h"
 
 // The engine's own header for these (flutter_windows_internal.h) is not
@@ -50,9 +51,17 @@ constexpr int kStashHeight = 420;
 constexpr unsigned int kStashMinWidth = 380;
 constexpr unsigned int kStashMinHeight = 220;
 
-// Where the main window's word on showing at launch is kept.
+// Where the main window's word on showing at launch is kept. Kept apart from
+// the upstream BaoCode in the Pro build (see main.cpp's kSettingsKey).
+#ifdef BAOCODE_PRO
+constexpr wchar_t kSettingsKey[] = L"Software\\BaoCodePro";
+#else
 constexpr wchar_t kSettingsKey[] = L"Software\\BaoCode";
+#endif
 constexpr wchar_t kMainShownValue[] = L"MainShownAtLaunch";
+// The resident guard's on/off word, read by StartGuard() in main.cpp before
+// any Dart code runs. Mirrors settings.json's guard.enabled (default on).
+constexpr wchar_t kGuardEnabledValue[] = L"GuardEnabled";
 // Where the stash's panel was left, and how big (a RECT, in physical
 // pixels of the virtual screen).
 constexpr wchar_t kStashFrameValue[] = L"StashFrame";
@@ -653,6 +662,20 @@ void AppWindows::HandleMethodCall(
     ::RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, kMainShownValue,
                       REG_DWORD, &shown, sizeof(shown));
     result->Success();
+    return;
+  }
+  if (method == "setGuardEnabled") {
+    const DWORD enabled = BoolOf(argument) ? 1 : 0;
+    ::RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, kGuardEnabledValue,
+                      REG_DWORD, &enabled, sizeof(enabled));
+    result->Success();
+    return;
+  }
+  // The guard this run started with is gone: start another. Which is the
+  // start main.cpp makes before Flutter runs, from the same code.
+  if (method == "startGuard") {
+    result->Success(flutter::EncodableValue(
+        static_cast<int64_t>(guard_launch::Start())));
     return;
   }
   result->NotImplemented();

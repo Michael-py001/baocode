@@ -37,6 +37,11 @@ std::wstring Path();
 // thread.
 void AppendExit(const char* how);
 
+// Writes "<time> [|category|] |message|" to the event log, as Flutter's own
+// lines do (lib/platform/event_log.dart's appEvent). For what Flutter does
+// not write down itself: a guard that would not start, say. From any thread.
+void AppendEvent(const char* category, const char* message);
+
 }  // namespace log_folder
 
 #endif  // RUNNER_LOG_FOLDER_H_

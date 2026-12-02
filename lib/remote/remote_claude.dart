@@ -25,6 +25,7 @@ import '../kernel/claude_code/guard_transport.dart' show GuardTransport;
 import '../kernel/claude_code/process_transport.dart';
 import '../models/launch_environment.dart';
 import '../models/model_providers.dart';
+import '../platform/event_log.dart' show appEvent;
 import 'remote_agy.dart';
 import 'remote_claude_install.dart';
 import 'remote_location.dart';
@@ -40,12 +41,32 @@ const remoteClaudeInstallCommand =
 
 /// Runs the built-in core in the resident guard instead of an isolate in the
 /// GUI, so the session survives a GUI crash. Falls back to the in-process
-/// core when the guard has not been configured (tests, early startup).
+/// core when the guard has not been configured (tests, early startup) or
+/// cannot be reached: a guard that is down must not leave a turn waiting on
+/// an answer that never comes.
 Future<ClaudeCodeTransport> startBuiltin(ClaudeLaunch launch) async {
   final client = GuardConnection.instance;
+  appEvent('guard', 'startBuiltin: client ${client == null ? 'null' : 'set'}');
   if (client == null) return startDartCore(launch);
-  await client.connect();
-  return GuardTransport.start(client, launch);
+  if (!await client.connectWithin(const Duration(seconds: 3))) {
+    appEvent(
+      'guard',
+      'not reachable: running the core in this process instead '
+          '(no crash guard for this turn)',
+    );
+    return startDartCore(launch);
+  }
+  appEvent('guard', 'startBuiltin: writing engine options');
+  try {
+    return await GuardTransport.start(
+      client,
+      launch,
+      log: (message) => appEvent('guard', message),
+    );
+  } on Object catch (error) {
+    appEvent('guard', 'startBuiltin failed: $error');
+    rethrow;
+  }
 }
 
 /// Why a remote session without an upstream model cannot fall back to

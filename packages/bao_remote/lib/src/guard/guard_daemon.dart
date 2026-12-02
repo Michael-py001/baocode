@@ -49,6 +49,12 @@ class GuardDaemon {
   /// connection, or [stop] is called.
   Future<void> run() async {
     await registry.load();
+    // Records the guard that was here before left behind name engines that
+    // died with it. Interrupted says so: the app still offers to reopen them
+    // (guard_restore.dart), and the turn is rebuilt from the transcript if it
+    // does. Left as `running` they would count as live forever.
+    final orphans = await registry.markOrphansInterrupted();
+    if (orphans > 0) log('$orphans session(s) left by a previous guard');
     if (Platform.isWindows) {
       // The C++ spawn service owns every child process. Starting it is one
       // fixed CreateProcessW call (not a user-supplied path), so the injected
@@ -88,7 +94,11 @@ class GuardDaemon {
     await stop();
   }
 
-  static const _firstWait = Duration(minutes: 2);
+  /// How long a guard waits for the app that started it before giving up:
+  /// long enough to outlast a slow start (a cold disk, a first run), and a
+  /// wider window than the 2 minutes it was, which a machine busy with an
+  /// agent could miss.
+  static const _firstWait = Duration(minutes: 15);
 
   void _onLink(bool up) {
     if (up) {
@@ -104,9 +114,25 @@ class GuardDaemon {
     }
   }
 
+  /// Whether work the user started is still under way here. A guard with
+  /// sessions to finish is the whole point of the guard: it is not ended for
+  /// want of a connection, however long the app stays away.
+  bool get _hasLiveSessions =>
+      _sessions.isNotEmpty ||
+      registry.records.values.any(
+        (record) =>
+            record.status == GuardSessionStatus.running ||
+            record.status == GuardSessionStatus.interrupted,
+      );
+
   void _armGrace(Duration limit) {
     _graceTimer?.cancel();
     _graceTimer = Timer(limit, () {
+      if (_hasLiveSessions) {
+        log('no connection for ${limit.inSeconds}s, sessions still open');
+        _armGrace(limit);
+        return;
+      }
       log('no connection for ${limit.inSeconds}s: ending');
       channel.close();
     });
@@ -165,6 +191,10 @@ class GuardDaemon {
       // it: that would interrupt the running turn and lose in-memory state.
       final existing = _sessions[id];
       if (existing != null && existing.reattach(_sessionSend)) {
+        // The GUI reopened it with a fresh proxy endpoint: refresh the engine
+        // env (ANTHROPIC_BASE_URL/token change every GUI run) before it is
+        // used again, otherwise a resumed session keeps calling a dead port.
+        existing.refreshOptions(options);
         return {'id': id, 'reused': true};
       }
       final session = GuardSession(

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "flutter_window.h"
+#include "guard_launch.h"
 #include "hang_watchdog.h"
 #include "open_requests.h"
 #include "utils.h"
@@ -17,36 +18,28 @@
 
 namespace {
 
-// Starts the resident guard before any Flutter code runs. Going through the
-// SEH shim matters: an injected endpoint agent hooks CreateProcessW and can
-// throw a C++ exception from it, which would otherwise unwind into this
-// frame and abort the app (see issue #1). The guard owns the built-in agent's
-// sessions so a GUI crash cannot take them down.
-void StartGuard() {
-  wchar_t executable[MAX_PATH] = {};
-  const DWORD length = ::GetModuleFileNameW(nullptr, executable, MAX_PATH);
-  if (length == 0 || length >= MAX_PATH) return;
-  std::wstring path = executable;
-  path = path.substr(0, path.find_last_of(L'\\') + 1) + L"baocode-guard.exe";
-  if (::GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+// Held by the copy of the app that runs for the user, for as long as it
+// runs: a second one started (the `code` command, Explorer's Open with) finds
+// it taken, and hands its paths to the first (see OpenRequests). Local\ is
+// per logon session, so another user's copy is another's. The Pro build is a
+// separate install beside the upstream and uses its own name, state and title
+// so opening one never takes over the other.
+#ifdef BAOCODE_PRO
+constexpr wchar_t kSettingsKey[] = L"Software\\BaoCodePro";
+constexpr wchar_t kSingleInstanceMutex[] = L"Local\\BaoCodePro.SingleInstance";
+constexpr wchar_t kWindowTitle[] = L"BaoCode Pro";
+#else
+constexpr wchar_t kSettingsKey[] = L"Software\\BaoCode";
+constexpr wchar_t kSingleInstanceMutex[] = L"Local\\BaoCode.SingleInstance";
+constexpr wchar_t kWindowTitle[] = L"BaoCode";
+#endif
 
-  std::wstring command = L"\"" + path + L"\"";
-  std::vector<wchar_t> mutable_command(command.begin(), command.end());
-  mutable_command.push_back(L'\0');
-  STARTUPINFOW info = {};
-  info.cb = sizeof(info);
-  PROCESS_INFORMATION process = {};
-  // CREATE_NO_WINDOW, not DETACHED_PROCESS: a detached Dart process has no
-  // valid std handles and exits 255 on its first stderr write. This way the
-  // child gets normal handles, no console flash, and still outlives the app
-  // (Windows does not kill children when their parent exits). The shim
-  // catches a hook exception instead of letting it abort this process.
-  spawn_seh(nullptr, mutable_command.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW, nullptr, nullptr, &info, sizeof(info), nullptr,
-            &process);
-  if (process.hProcess != nullptr) ::CloseHandle(process.hProcess);
-  if (process.hThread != nullptr) ::CloseHandle(process.hThread);
-}
+// Starts the resident guard before any Flutter code runs; the start itself
+// lives in guard_launch.cpp, Flutter asks for another one the same way when
+// the guard it started with is gone (see lib/kernel/claude_code/
+// guard_client.dart). Its own CreateProcessW is SEH-guarded, so an injected
+// DLL cannot abort this process here.
+void StartGuard() { guard_launch::Start(); }
 
 // Matches MainFlutterWindow.swift: wider than the 720 at which the sidebar
 // docks beside the chat, and tall enough for the title bar and the composer.
@@ -57,12 +50,6 @@ constexpr unsigned int kDefaultHeight = 760;
 // logical pixels — the same numbers as macOS's contentMinSize).
 constexpr unsigned int kMinClientWidth = 400;
 constexpr unsigned int kMinClientHeight = 540;
-
-// Held by the copy of the app that runs for the user, for as long as it
-// runs: a second one started (the `code` command, Explorer's Open with)
-// finds it taken, and hands its paths to the first (see OpenRequests).
-// Local\ is the user's session, so another user's copy is another's.
-constexpr wchar_t kSingleInstanceMutex[] = L"Local\\BaoCode.SingleInstance";
 
 // Places |size| in the centre of the monitor under |origin|, capped to that
 // monitor's work area. |size| and |placed| are in logical pixels: Create
@@ -171,7 +158,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Size size(kDefaultWidth, kDefaultHeight);
   Win32Window::Point placed = origin;
   PlaceOnMonitor(origin, &size, &placed);
-  if (!window.Create(L"BaoCode", placed, size)) {
+  if (!window.Create(kWindowTitle, placed, size)) {
     return EXIT_FAILURE;
   }
   window.SetMinimumSize(Win32Window::Size(kMinClientWidth, kMinClientHeight));

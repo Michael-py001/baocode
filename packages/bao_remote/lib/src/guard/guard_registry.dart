@@ -114,6 +114,31 @@ class GuardRegistry {
     await _save();
   }
 
+  /// Marks every record a guard left behind as interrupted: the engines they
+  /// named died with it. Called once by a guard just starting, before it
+  /// takes any connection — a record still `running` there would otherwise
+  /// claim a live turn forever, and keep [GuardDaemon] from ever ending for
+  /// want of a connection. Returns how many it changed.
+  Future<int> markOrphansInterrupted() async {
+    var changed = 0;
+    for (final record in _records.values.toList()) {
+      if (record.status != GuardSessionStatus.running &&
+          record.status != GuardSessionStatus.interrupted) {
+        continue;
+      }
+      _records[record.id] = GuardSessionRecord(
+        id: record.id,
+        options: record.options,
+        status: GuardSessionStatus.interrupted,
+        lastBeat: record.lastBeat,
+        interrupted: true,
+      );
+      changed++;
+    }
+    if (changed > 0) await _save();
+    return changed;
+  }
+
   Future<void> _save() {
     final previous = _writes ?? Future.value();
     final file = File(path);

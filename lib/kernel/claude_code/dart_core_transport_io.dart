@@ -7,10 +7,14 @@ import '../../bash_exe/bao_bash.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
+import '../../platform/event_log.dart' show appEvent;
 import 'claude_code_transport.dart';
 import 'claude_core_setting.dart';
 import 'claude_environment.dart';
 import 'core_ripgrep_io.dart';
+
+/// One step of [DartCoreTransport.engineOptions] reached, into events.log.
+void _opt(String step) => appEvent('guard', 'engine options: $step');
 
 /// A session on BaoCode's own core: package:bao_agent's engine in an
 /// isolate of its own, speaking what the CLI speaks on its stdin and
@@ -50,7 +54,11 @@ class DartCoreTransport implements ClaudeCodeTransport {
   /// [launch] as the engine's options: the environment the CLI would run
   /// in, its command line's flags as options.
   static Future<EngineOptions> engineOptions(ClaudeLaunch launch) async {
+    // Each step written down: the guard's open waits on this whole thing, and
+    // a step that never returns leaves the turn spinning with nothing said.
+    _opt('environment');
     final base = await ClaudeEnvironment.of();
+    _opt('proxy');
     // The proxy as it is now: Clash may have been turned on since.
     final proxy = await NetworkProxy.instance.environment();
     final environment = <String, String>{...base, ...proxy};
@@ -63,10 +71,15 @@ class DartCoreTransport implements ClaudeCodeTransport {
     environment
       ..addAll(ClaudeLaunch.environment)
       ..addAll(ClaudeEnvironment.stateDirectory(base));
+    _opt('ripgrep');
     await CoreRipgrep.addTo(environment);
+    _opt('bash');
     // Its commands run in the shell Settings → General → Command Line
     // picks (Windows): BaoCode Bash where installed, unless another.
     environment.addAll(BaoBash.coreEnvironment());
+    _opt('certificates');
+    final certificates = await systemCertificatesPem();
+    _opt('built');
     final instructions = launch.instructions;
     final customPrompt = launch.ownPrompt ? null : CoreSystemPrompt.current();
     final appendedParts = [
@@ -102,7 +115,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
       environment: environment,
       // The machine's own certificates, as the app's requests trust them:
       // the core bundles Mozilla's roots alone.
-      rootCertificates: pemCertificates(await systemCertificatesPem()),
+      rootCertificates: pemCertificates(certificates),
     );
   }
 
