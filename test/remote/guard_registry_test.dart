@@ -69,45 +69,4 @@ void main() {
     final fresh = GuardRegistry(dir.path);
     expect(await fresh.load(), isEmpty);
   });
-
-  test('a guard starting again marks what the last one left', () async {
-    await registry.put(record('was-running', GuardSessionStatus.running));
-    await registry.put(record('was-closed', GuardSessionStatus.closed));
-    await registry.put(record('was-idle', GuardSessionStatus.idle));
-
-    final restarted = GuardRegistry(dir.path);
-    await restarted.load();
-    expect(await restarted.markOrphansInterrupted(), 1);
-
-    expect(restarted['was-running']?.status, GuardSessionStatus.interrupted);
-    expect(restarted['was-running']?.interrupted, isTrue);
-    // Nothing running is left to count as a live turn.
-    expect(
-      restarted.records.values.where(
-        (r) => r.status == GuardSessionStatus.running,
-      ),
-      isEmpty,
-    );
-    // The others are left as they were.
-    expect(restarted['was-closed']?.status, GuardSessionStatus.closed);
-    expect(restarted['was-idle']?.status, GuardSessionStatus.idle);
-
-    // And it is on disk, for the app reading the file at launch.
-    final onDisk = GuardRegistry(dir.path);
-    await onDisk.load();
-    expect(onDisk['was-running']?.status, GuardSessionStatus.interrupted);
-  });
-
-  test('marking orphans twice changes nothing the second time', () async {
-    await registry.put(record('abc', GuardSessionStatus.running));
-    final first = GuardRegistry(dir.path);
-    await first.load();
-    expect(await first.markOrphansInterrupted(), 1);
-
-    final second = GuardRegistry(dir.path);
-    await second.load();
-    // Already interrupted: kept, not counted again.
-    expect(await second.markOrphansInterrupted(), 1);
-    expect(second['abc']?.status, GuardSessionStatus.interrupted);
-  });
 }

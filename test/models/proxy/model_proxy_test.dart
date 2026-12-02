@@ -180,6 +180,50 @@ void main() {
     expect(upstream.requests, isEmpty);
   });
 
+  test('a run takes the port and token the last one left, so a turn the '
+      'guard kept alive finds a proxy when the GUI comes back', () async {
+    final state = File(
+      '${Directory.systemTemp.createTempSync('model-proxy-').path}/proxy.json',
+    );
+    addTearDown(() {
+      try {
+        state.parent.deleteSync(recursive: true);
+      } on FileSystemException {
+        // Gone already.
+      }
+    });
+    ModelProxy onDisk() => ModelProxy(
+      provider: (id) => id == provider.id ? provider : null,
+      key: (_) async => 'sk-upstream',
+      findProxy: (_) => 'DIRECT',
+      stateFile: () => state,
+    );
+
+    final first = onDisk();
+    final bound = await first.endpoint('gw');
+    final port = Uri.parse(bound.baseUrl).port;
+    await first.close();
+
+    final second = onDisk();
+    addTearDown(second.close);
+    final again = await second.endpoint('gw');
+
+    expect(Uri.parse(again.baseUrl).port, port);
+    expect(again.token, bound.token);
+    // The endpoint a turn left retrying is answered on by the new run.
+    final answer = await post(
+      Uri.parse('${again.baseUrl}/v1/messages/count_tokens'),
+      {
+        'model': 'gpt-5',
+        'messages': [
+          {'role': 'user', 'content': 'still here'},
+        ],
+      },
+      headers: {'authorization': 'Bearer ${bound.token}'},
+    );
+    expect(answer.status, 200);
+  });
+
   test('an image is estimated as one, not as its base64', () {
     Map<String, Object?> screenshot(String data) => {
       'messages': [

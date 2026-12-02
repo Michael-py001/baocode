@@ -92,16 +92,22 @@ Future<GuardRunResult> runGuarded(
   final client = GuardConnection.instance;
   if (client != null && await client.isAvailable()) {
     try {
-      return await client.runProcess(
-        executable: executable,
-        arguments: arguments,
-        workingDirectory: workingDirectory,
-        environment: environment ?? const {},
-        runInShell: runInShell,
-        includeParentEnvironment: includeParentEnvironment,
-        input: input,
-        timeout: timeout,
-      );
+      // Timed out here too, not only in the guard: an answer that never comes
+      // (a guard killed mid-call, a link gone half-dead) must not hold the
+      // caller forever. The runner answers on its own timeout, so this is the
+      // slack above it.
+      return await client
+          .runProcess(
+            executable: executable,
+            arguments: arguments,
+            workingDirectory: workingDirectory,
+            environment: environment ?? const {},
+            runInShell: runInShell,
+            includeParentEnvironment: includeParentEnvironment,
+            input: input,
+            timeout: timeout,
+          )
+          .timeout(timeout + const Duration(seconds: 5));
     } on Object {
       // The guard went away mid-request: fall through to a local run.
     }

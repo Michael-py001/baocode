@@ -49,12 +49,6 @@ class GuardDaemon {
   /// connection, or [stop] is called.
   Future<void> run() async {
     await registry.load();
-    // Records the guard that was here before left behind name engines that
-    // died with it. Interrupted says so: the app still offers to reopen them
-    // (guard_restore.dart), and the turn is rebuilt from the transcript if it
-    // does. Left as `running` they would count as live forever.
-    final orphans = await registry.markOrphansInterrupted();
-    if (orphans > 0) log('$orphans session(s) left by a previous guard');
     if (Platform.isWindows) {
       // The C++ spawn service owns every child process. Starting it is one
       // fixed CreateProcessW call (not a user-supplied path), so the injected
@@ -114,16 +108,11 @@ class GuardDaemon {
     }
   }
 
-  /// Whether work the user started is still under way here. A guard with
-  /// sessions to finish is the whole point of the guard: it is not ended for
-  /// want of a connection, however long the app stays away.
-  bool get _hasLiveSessions =>
-      _sessions.isNotEmpty ||
-      registry.records.values.any(
-        (record) =>
-            record.status == GuardSessionStatus.running ||
-            record.status == GuardSessionStatus.interrupted,
-      );
+  /// Whether work the user started is still under way in this process. Only
+  /// the sessions live here count: a record on disk may name an engine that
+  /// died with the guard before this one, and waiting on that would keep a
+  /// guard alive for good.
+  bool get _hasLiveSessions => _sessions.isNotEmpty;
 
   void _armGrace(Duration limit) {
     _graceTimer?.cancel();
@@ -194,7 +183,7 @@ class GuardDaemon {
         // The GUI reopened it with a fresh proxy endpoint: refresh the engine
         // env (ANTHROPIC_BASE_URL/token change every GUI run) before it is
         // used again, otherwise a resumed session keeps calling a dead port.
-        existing.refreshOptions(options);
+        await existing.refreshOptions(options);
         return {'id': id, 'reused': true};
       }
       final session = GuardSession(

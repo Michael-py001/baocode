@@ -65,6 +65,12 @@ final ModelProxy _proxy = ModelProxy(
         p.join(DataDirectory.current.path, 'cache', 'web-search-support.json'),
   ),
   usage: () => UsageLedger.current,
+  // The port and token a run binds are kept on disk so the next run takes
+  // the same ones: a turn the guard holds outlives the GUI that started it,
+  // and when the GUI comes back that turn must find a proxy that answers.
+  stateFile: () => File(
+    p.join(DataDirectory.current.path, 'state', 'model-proxy.json'),
+  ),
 );
 
 /// The app's image generation, over [ModelProviders.current].

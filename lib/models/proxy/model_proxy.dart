@@ -77,8 +77,9 @@ class ModelProxy {
     this._usage,
     WebSearch? webSearch,
     NativeSearchSupport? searchSupport,
+    this._stateFile,
     @visibleForTesting String? token,
-  }) : token = token ?? _newToken(),
+  }) : _token = token ?? _newToken(),
        _searchSupport = searchSupport ?? NativeSearchSupport() {
     _webSearch =
         webSearch ??
@@ -111,8 +112,9 @@ class ModelProxy {
   /// (the app's `NetworkProxy`); straight to them without one.
   final String Function(Uri url)? _findProxy;
 
-  /// What a request must carry, as a bearer token or `x-api-key`.
-  final String token;
+  /// What a request must carry, as a bearer token or `x-api-key`. Settled on
+  /// the first bind: the same one the last run used when it could be taken.
+  String get token => _token;
 
   /// The search a web search tool's request is answered by, for a model
   /// that does not run that tool itself.
@@ -120,6 +122,12 @@ class ModelProxy {
 
   /// Which models run the web search tool themselves, as last seen.
   final NativeSearchSupport _searchSupport;
+
+  /// Where the port and token a run binds are remembered, so the next run
+  /// takes them again (see [_bind]).
+  final File? Function()? _stateFile;
+
+  String _token;
 
   static String _newToken() {
     final random = Random.secure();
@@ -142,14 +150,59 @@ class ModelProxy {
     );
   }
 
+  /// Binds the same port and token the last run did when it can, so a turn
+  /// that outlived its GUI (the guard keeps it) calls an endpoint this run
+  /// answers on. Otherwise it is the same story each restart: the turn
+  /// retries a port nothing listens on until it fails.
   Future<HttpServer> _bind() async {
+    final remembered = _readState();
+    if (remembered != null) {
+      try {
+        final sockets = _sockets = await WatchedServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          remembered.port,
+        );
+        _token = remembered.token;
+        final server = HttpServer.listenOn(sockets);
+        server.listen((request) => unawaited(_handle(request)));
+        return server;
+      } on SocketException {
+        // Taken by something else, or its TIME_WAIT outlives the restart.
+      }
+    }
     final sockets = _sockets = await WatchedServerSocket.bind(
       InternetAddress.loopbackIPv4,
       0,
     );
     final server = HttpServer.listenOn(sockets);
     server.listen((request) => unawaited(_handle(request)));
+    _writeState(server.port);
     return server;
+  }
+
+  ({int port, String token})? _readState() {
+    final file = _stateFile?.call();
+    if (file == null || !file.existsSync()) return null;
+    try {
+      final state = jsonDecode(file.readAsStringSync());
+      if (state case {'port': final int port, 'token': final String token}) {
+        return (port: port, token: token);
+      }
+    } on Object {
+      // Unreadable: a fresh port and token.
+    }
+    return null;
+  }
+
+  void _writeState(int port) {
+    final file = _stateFile?.call();
+    if (file == null) return;
+    try {
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(jsonEncode({'port': port, 'token': token}));
+    } on FileSystemException {
+      // Only the next run's endpoint suffers.
+    }
   }
 
   Future<HttpClient> _upstream() async {

@@ -58,15 +58,20 @@ class GuardSession {
   bool _closed = false;
   bool _rebuilding = false;
 
+  /// Whether [_currentOptions] has been used by an engine yet: the first
+  /// engine opens on it as it came, every later one resumes from it.
+  bool _resumed = false;
+
   /// Control requests the engine asked the host to answer, by request id.
   final _pendingRequests = <String, _PendingRequest>{};
 
-  void _open() {
+  void _open({bool continueTurn = false}) {
     final engine = AgentEngine(
-      _rebuilds == 0 ? _currentOptions : _resumeOptions(),
+      _resumed ? _resumeOptions() : _currentOptions,
       send: _onEngineMessage,
       clientFactory: clientFactory,
     );
+    _resumed = true;
     _engine = engine;
     unawaited(
       engine.done.then((_) {
@@ -77,7 +82,7 @@ class GuardSession {
         unawaited(rebuild());
       }),
     );
-    if (_rebuilds > 0) {
+    if (continueTurn) {
       // A fresh engine after a failed turn: resume from the last complete
       // message and ask the model to carry on, without replaying the prompt.
       engine.receive({
@@ -194,20 +199,39 @@ class GuardSession {
   /// The GUI reopened this session with fresh launch options. A provider's
   /// local model proxy (ANTHROPIC_BASE_URL and its token) is made anew each
   /// GUI run, so the env frozen into the session at creation is stale after
-  /// a restart. Lay the new `flagSettings.env` over the live engine's and
-  /// drop the cached API client: the next request then resolves the current
-  /// proxy. Safe while a turn is in flight — only the client is replaced.
-  void refreshOptions(EngineOptions fresh) {
+  /// a restart.
+  ///
+  /// The settings are laid over the live engine and its cached client
+  /// dropped, so the next request resolves the current proxy — but a turn
+  /// already in flight holds the client it started with. The engine is
+  /// rebuilt when the endpoint actually changed: that is the only way a turn
+  /// left waiting on a dead port can finish, and rebuilding from the
+  /// transcript is what [rebuild] already does for a failed turn.
+  Future<void> refreshOptions(EngineOptions fresh) async {
     final engine = _engine;
-    if (_closed || engine == null) return;
-    // Keep the fresh options for any later rebuild, so a failed turn cannot
-    // resurrect the dead proxy port from the original frozen options.
+    if (_closed || engine == null) {
+      log(
+        'session $sessionId refresh skipped: '
+        '${_closed ? 'closed' : 'no engine'}',
+      );
+      return;
+    }
     _currentOptions = fresh;
     final env = fresh.flagSettings['env'];
-    if (env is Map) {
-      engine.session.settings.applyFlag({'env': env});
-      engine.session.reloadSettings();
-      engine.session.resetClient();
+    if (env is! Map) {
+      log('session $sessionId refresh: no env in the new options');
+      return;
+    }
+    final before = engine.session.apiConfig().baseUrl;
+    final after = '${env['ANTHROPIC_BASE_URL'] ?? ''}';
+    engine.session.settings.applyFlag({'env': env});
+    engine.session.reloadSettings();
+    engine.session.resetClient();
+    log('session $sessionId refreshed to $after (was $before)');
+    if (after.isNotEmpty && after != before) {
+      // A turn waiting on the old endpoint will never hear back from it.
+      await reopen();
+      log('session $sessionId rebuilt for the new endpoint');
     }
   }
 
@@ -220,9 +244,20 @@ class GuardSession {
 
   /// Rebuilds the engine after a failed turn. Called by the daemon when the
   /// engine ends unexpectedly while a turn was in flight.
-  Future<void> rebuild() async {
+  Future<void> rebuild() => _restart(continueTurn: true);
+
+  /// Closes the engine and opens one over the same transcript, re-reading
+  /// the settings in [_currentOptions] (a fresh proxy endpoint). The turn
+  /// in flight is dropped with the old engine; no nudge is sent, so a
+  /// conversation resumed after a GUI restart carries on from the user's
+  /// own next message.
+  Future<void> reopen() => _restart(continueTurn: false);
+
+  Future<void> _restart({required bool continueTurn}) async {
     if (_closed) return;
-    if (_rebuilds >= _maxRebuilds) {
+    // Only a failed turn spends the budget: a GUI restart reopening the
+    // session is not a failure, however many times it happens.
+    if (continueTurn && _rebuilds >= _maxRebuilds) {
       log('session $sessionId gave up after $_maxRebuilds rebuilds');
       await registry.update(
         sessionId,
@@ -234,15 +269,18 @@ class GuardSession {
     _rebuilding = true;
     final old = _engine;
     _engine = null;
-    _rebuilds++;
+    if (continueTurn) _rebuilds++;
     for (final pending in _pendingRequests.values) {
       pending.timer.cancel();
     }
     _pendingRequests.clear();
     if (old != null) await old.close().catchError((Object _) {});
     _rebuilding = false;
-    _open();
-    log('session $sessionId rebuilt (attempt $_rebuilds)');
+    _open(continueTurn: continueTurn);
+    log(
+      'session $sessionId ${continueTurn ? 'rebuilt' : 'reopened'} '
+      '(attempt $_rebuilds)',
+    );
   }
 
   /// Ends the session for good.
