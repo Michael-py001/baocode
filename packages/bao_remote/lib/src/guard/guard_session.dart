@@ -4,7 +4,8 @@
 // continue message instead of replaying the whole user prompt.
 import 'dart:async';
 
-import 'package:bao_agent/bao_agent.dart' show AgentEngine, EngineOptions;
+import 'package:bao_agent/bao_agent.dart'
+    show AgentEngine, ApiConfig, EngineOptions, ModelClient;
 
 import 'guard_protocol.dart';
 import 'guard_registry.dart';
@@ -28,11 +29,22 @@ class GuardSession {
     required this.send,
     required this.registry,
     required this.log,
+    this.clientFactory,
   }) : sessionId = options.sessionId ?? options.resume ?? '' {
     _open();
   }
 
+  /// Lets tests observe the ApiConfig the engine builds (production uses the
+  /// real AnthropicClient).
+  final ModelClient Function(ApiConfig config)? clientFactory;
+
   final EngineOptions options;
+
+  /// The latest launch options. Replaced by [refreshOptions] when the GUI
+  /// reopens the session with a fresh proxy endpoint; rebuilds and the
+  /// persisted record use this, so a dead port never comes back after a
+  /// failed turn rebuilds the engine.
+  late EngineOptions _currentOptions = options;
 
   /// Where this session's engine output goes. Mutable so a reconnected GUI
   /// can reattach without rebuilding the engine.
@@ -51,8 +63,9 @@ class GuardSession {
 
   void _open() {
     final engine = AgentEngine(
-      _rebuilds == 0 ? options : _resumeOptions(),
+      _rebuilds == 0 ? _currentOptions : _resumeOptions(),
       send: _onEngineMessage,
+      clientFactory: clientFactory,
     );
     _engine = engine;
     unawaited(
@@ -76,7 +89,7 @@ class GuardSession {
       registry.put(
         GuardSessionRecord(
           id: sessionId,
-          options: options.toJson(),
+          options: _currentOptions.toJson(),
           status: GuardSessionStatus.running,
           lastBeat: DateTime.now().toUtc(),
           interrupted: _rebuilds > 0,
@@ -88,7 +101,7 @@ class GuardSession {
   EngineOptions _resumeOptions() {
     // Resume the same conversation; the transcript is already on disk and
     // SessionStore repairs dangling tool calls on load.
-    final base = options;
+    final base = _currentOptions;
     return EngineOptions(
       cwd: base.cwd,
       resume: sessionId,
@@ -177,6 +190,30 @@ class GuardSession {
     replayPending();
     return true;
   }
+
+  /// The GUI reopened this session with fresh launch options. A provider's
+  /// local model proxy (ANTHROPIC_BASE_URL and its token) is made anew each
+  /// GUI run, so the env frozen into the session at creation is stale after
+  /// a restart. Lay the new `flagSettings.env` over the live engine's and
+  /// drop the cached API client: the next request then resolves the current
+  /// proxy. Safe while a turn is in flight — only the client is replaced.
+  void refreshOptions(EngineOptions fresh) {
+    final engine = _engine;
+    if (_closed || engine == null) return;
+    // Keep the fresh options for any later rebuild, so a failed turn cannot
+    // resurrect the dead proxy port from the original frozen options.
+    _currentOptions = fresh;
+    final env = fresh.flagSettings['env'];
+    if (env is Map) {
+      engine.session.settings.applyFlag({'env': env});
+      engine.session.reloadSettings();
+      engine.session.resetClient();
+    }
+  }
+
+  /// The base URL the live engine would use on its next request. Exposed for
+  /// tests of [refreshOptions] (and useful in diagnostics).
+  String? get currentBaseUrl => _engine?.session.apiConfig().baseUrl;
 
   /// Feeds a stream-json message from the app to the engine.
   void receive(Map<String, Object?> message) => _engine?.receive(message);

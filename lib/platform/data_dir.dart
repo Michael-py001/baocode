@@ -197,9 +197,11 @@ class DataDirectoryPointer {
   final String? dataDir;
   final String? previousDataDir;
 
-  /// Where it is, under [home].
-  static String fileIn(String home) =>
-      p.join(home, '.baocode', 'config-dir.json');
+  /// Where it is, under [home]. The Pro build keeps its own pointer so an
+  /// upstream data-folder choice cannot redirect it (and vice versa).
+  static String fileIn(String home) => const bool.fromEnvironment('BAOCODE_PRO')
+      ? p.join(home, '.baocode-pro', 'config-dir.json')
+      : p.join(home, '.baocode', 'config-dir.json');
 
   /// What [file] says; null when there is no such file. Throws a
   /// [FormatException] when it is not a pointer (or cannot be read).

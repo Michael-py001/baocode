@@ -9,9 +9,11 @@ import 'guard_client.dart' show GuardConnection;
 
 /// Connect to the guard that owns the built-in agent's sessions. On Windows
 /// the guard is started by the SEH-guarded native bootstrap in main.cpp; here
-/// we only attach. [GuardClient.connect] handles retry on its own.
-void attachGuard() {
-  if (kIsWeb) return;
+/// we only attach. When [enabled] is false we do not configure the client at
+/// all: every guard call site then falls back to plain dart:io.
+/// [GuardClient.connect] handles retry on its own.
+void attachGuard(bool enabled) {
+  if (kIsWeb || !enabled) return;
   GuardConnection.configure(DataDirectory.current.path);
   unawaited(GuardConnection.instance?.connect());
 }

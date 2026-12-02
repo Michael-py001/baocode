@@ -14432,4 +14432,11 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
+
+  @override
+  String get generalSettingsGuard => '常驻守护';
+
+  @override
+  String get generalSettingsGuardDescription =>
+      '把内置 agent 和子进程放进独立的守护进程，窗口崩溃也不会中断正在进行的回合（仅 Windows）。关闭后所有进程回到应用内运行；重启 BaoCode 后生效。';
 }

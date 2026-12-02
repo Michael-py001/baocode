@@ -5,7 +5,7 @@ import 'dart:ui' show AppExitResponse, AppExitType;
 import 'package:flutter/foundation.dart'
     show kDebugMode, kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show ServicesBinding;
+import 'package:flutter/services.dart' show MethodChannel, ServicesBinding;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path/path.dart' as p;
 import 'package:bao_editor/textmate/textmate_syntax.dart';
@@ -16,6 +16,7 @@ import 'package:bao_editor/monaco/flutter/language_assets.dart';
 
 import 'base/quiet_view.dart';
 import 'base/smooth_scroll.dart' show BaoScrollBehavior;
+import 'build_flavor.dart' show BuildFlavor;
 import 'bash_exe/bao_bash.dart';
 import 'bots/bots.dart';
 import 'browser/browser_bridge.dart';
@@ -65,6 +66,7 @@ import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
 import 'kernel/claude_code/forked_runs.dart';
 import 'kernel/claude_code/guard_bootstrap.dart' show attachGuard;
+import 'kernel/claude_code/guard_setting.dart' show GuardSetting;
 import 'kernel/claude_code/process_transport.dart';
 import 'kernel/claude_code/turn_stats_stub.dart'
     if (dart.library.io) 'kernel/claude_code/turn_stats_io.dart'
@@ -162,6 +164,23 @@ import 'workspace/window_controls.dart';
 import 'workspace/welcome.dart';
 import 'workspace/workspace.dart';
 
+/// Mirrors the guard setting into the Windows registry so the native
+/// bootstrap (which runs before Dart) can read it at the next launch.
+const _guardChannel = MethodChannel('baocode/windows');
+
+/// Writes the current guard setting to the native side. Errors (no plugin on
+/// other platforms or in tests) are ignored: on those the guard is inert.
+void _mirrorGuardSetting(SettingsFiles files) {
+  unawaited(
+    _guardChannel
+        .invokeMethod(
+          'setGuardEnabled',
+          GuardSetting.enabled(files.settings[GuardSetting.settingKey]),
+        )
+        .catchError((Object _) {}),
+  );
+}
+
 Future<void> main(List<String> arguments) async {
   // All the app keeps is in its data folder: found first, once. One the
   // user set that cannot be used (a drive gone) is reported before the app
@@ -189,7 +208,6 @@ Future<void> main(List<String> arguments) async {
   unawaited(reapClaudeProcesses());
   unawaited(reapLspProcesses());
   unawaited(reapPtyProcesses());
-  attachGuard();
   AppBinding.ensureInitialized();
   MemoryBudget.apply();
   if (!kIsWeb) {
@@ -209,6 +227,13 @@ Future<void> main(List<String> arguments) async {
   // they change on disk.
   final files = kIsWeb ? null : SettingsFiles.instance;
   await files?.load();
+  // The guard is enabled by default; attach only after settings are read.
+  // Skipping configure() leaves GuardConnection.instance null, so every
+  // guard call site falls back to plain dart:io.
+  attachGuard(
+    files != null &&
+        GuardSetting.enabled(files.settings[GuardSetting.settingKey]),
+  );
   if (files != null) {
     keepLanguageModes(files.storage);
     keepFileEncodings(files.storage);
@@ -526,6 +551,11 @@ Future<void> main(List<String> arguments) async {
 /// changes, read as it is needed or followed as it changes. Also the
 /// showcase app's (tool/showcase/), on a data folder of its own.
 void followSettingsFiles(SettingsFiles files) {
+  // Mirror the guard setting to the native bootstrap whenever it changes
+  // (UI toggle, hand-edited settings.json, imported settings), and once now
+  // so the registry agrees with the file at startup.
+  files.settings.addListener(() => _mirrorGuardSetting(files));
+  _mirrorGuardSetting(files);
   // Read as each agent starts.
   CommitAttribution.current = () =>
       CommitAttribution.parse(files.settings[CommitAttribution.settingKey]);
@@ -759,7 +789,13 @@ UpdateController? _startUpdates(SettingsFiles files) {
     manifestUrl: platform.manifestUrl,
     backend: platform.backend,
     installer: platform.installer,
-    mode: () => UpdateMode.parse(files.settings[UpdateMode.settingKey]),
+    // The Pro build must never be offered the upstream release as an update
+    // (same AppId-free folder, different edition): default to off, still
+    // overridable by the user in Settings → Updates.
+    mode: () => UpdateMode.parse(
+      files.settings[UpdateMode.settingKey] ??
+          (BuildFlavor.pro ? 'none' : null),
+    ),
     settingsChanges: files.settings,
     store: GlobalUpdateStore(files.storage),
   )..start();

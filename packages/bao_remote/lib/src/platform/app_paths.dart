@@ -21,15 +21,21 @@ abstract final class AppPaths {
   /// Windows, `~/Library/Application Support/baocode` on macOS,
   /// `~/.config/baocode` elsewhere. The user may move it: the folder in use is
   /// `DataDirectory.current`.
+  ///
+  /// The Pro build (`-DBAOCODE_PRO=true`) uses a `BaoCodePro` folder so it can
+  /// live beside the upstream BaoCode without sharing settings or sessions.
   static String dataDir(Map<String, String> environment) {
     final homeDir = home(environment);
+    final name = const bool.fromEnvironment('BAOCODE_PRO')
+        ? 'BaoCodePro'
+        : 'baocode';
     if (Platform.isWindows) {
       final appData = environment['APPDATA'] ?? '';
-      return p.join(appData.isEmpty ? homeDir : appData, 'baocode');
+      return p.join(appData.isEmpty ? homeDir : appData, name);
     }
     return Platform.isMacOS
-        ? p.join(homeDir, 'Library', 'Application Support', 'baocode')
-        : p.join(homeDir, '.config', 'baocode');
+        ? p.join(homeDir, 'Library', 'Application Support', name)
+        : p.join(homeDir, '.config', name);
   }
 
   /// Where what a session's tasks print is kept: `/tmp`, where that is

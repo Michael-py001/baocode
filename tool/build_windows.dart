@@ -64,6 +64,45 @@ String _bundleRelative(String arch) => 'build\\windows\\$arch\\runner\\Release';
 const _installersRelative = r'build\installers';
 const _symbolsRelative = r'build\symbols';
 
+/// BaoCode Pro's accent, replacing the upstream's sand gold in the bundled
+/// Bao Dark/Light themes. Keys are the upstream hex prefixes (without the
+/// optional alpha suffix), values the Pro ones; the suffix is carried over.
+/// Only the built bundle is rewritten — the repo's shared theme sources stay
+/// byte-identical to upstream.
+const _proThemeColors = {
+  '#E5BA7D': '#7C9CFF', // dark primary
+  '#EDC994': '#9DB4FF', // dark hover / link
+  '#B39364': '#5C6FA8', // dark tab border
+  '#E2B373': '#6F8FE8', // light primary
+  '#D9A862': '#5B7BD1', // light hover
+  '#C4975A': '#4A63A8', // light focus
+  '#8F6528': '#3B4E82', // light link
+};
+
+/// Recolors the two bundled Bao themes for the Pro build. Case-insensitive,
+/// and alpha suffixes (e.g. #E5BA7DB3) keep their trailing hex.
+void _recolorBaoThemes(Directory bundle) {
+  _step('Recoloring the bundled themes for BaoCode Pro');
+  const relative =
+      r'data\flutter_assets\packages\bao_editor\assets'
+      r'\textmate\themes\theme-bao\themes';
+  for (final name in [
+    'bao-dark-color-theme.json',
+    'bao-light-color-theme.json',
+  ]) {
+    final file = File('${bundle.path}\\$relative\\$name');
+    if (!file.existsSync()) _fail('Theme asset not found: ${file.path}');
+    var text = file.readAsStringSync();
+    for (final entry in _proThemeColors.entries) {
+      text = text.replaceAllMapped(
+        RegExp(RegExp.escape(entry.key), caseSensitive: false),
+        (match) => entry.value,
+      );
+    }
+    file.writeAsStringSync(text);
+  }
+}
+
 /// What has to be in the bundle for the app to start. A Release build that
 /// fails at the link step (a running baocode.exe holding the output file) still
 /// leaves a baocode.exe behind — but data\ is written by the install step that
@@ -144,6 +183,13 @@ Future<void> main(List<String> arguments) async {
       ? arguments[releaseAt + 1]
       : 'latest';
   final channel = arguments.contains('--channel');
+  // The Pro build is a separate install beside the upstream BaoCode: its own
+  // AppId, folder, data directory, registry state and theme colors.
+  final pro = arguments.contains('--pro');
+  final flavorEnvironment = pro ? {'BAOCODE_PRO': '1'} : null;
+  if (pro && channel) {
+    _fail('--pro and --channel cannot be combined: both name the installer.');
+  }
   final archAt = arguments.indexOf('--arch');
   final arch = archAt >= 0 && archAt + 1 < arguments.length
       ? arguments[archAt + 1]
@@ -166,22 +212,35 @@ Future<void> main(List<String> arguments) async {
   final version = _readVersion(File('${root.path}\\pubspec.yaml'));
 
   if (!skipBuild) {
+    // CMake caches the BAOCODE_PRO define from the first configure. Clear the
+    // build's CMake cache so switching between Pro and the plain build does
+    // not reuse the other flavor's native binary.
+    final cache = File('${root.path}\\build\\windows\\$arch\\CMakeCache.txt');
+    if (cache.existsSync()) cache.deleteSync();
+
     _step(
       'Building the Release bundle for $arch'
-      '${channel ? ' (the channel build)' : ''}',
+      '${channel ? ' (the channel build)' : ''}'
+      '${pro ? ' (BaoCode Pro)' : ''}',
     );
     final symbols = Directory('${root.path}\\$_symbolsRelative')
       ..createSync(recursive: true);
-    await _run('flutter', [
-      'build',
-      'windows',
-      '--release',
-      if (channel) '--dart-define=BAOCODE_CHANNEL=true',
-      // Not --split-debug-info, which would also leave the app's stack
-      // traces (errors.log) unnamed, as offsets.
-      '--extra-gen-snapshot-options=--save-debugging-info='
-          '${symbols.path}\\app.windows-$arch.symbols',
-    ], root.path);
+    await _run(
+      'flutter',
+      [
+        'build',
+        'windows',
+        '--release',
+        if (channel) '--dart-define=BAOCODE_CHANNEL=true',
+        if (pro) '--dart-define=BAOCODE_PRO=true',
+        // Not --split-debug-info, which would also leave the app's stack
+        // traces (errors.log) unnamed, as offsets.
+        '--extra-gen-snapshot-options=--save-debugging-info='
+            '${symbols.path}\\app.windows-$arch.symbols',
+      ],
+      root.path,
+      environment: flavorEnvironment,
+    );
   } else {
     _step('Using the bundle already built');
   }
@@ -255,10 +314,15 @@ Future<void> main(List<String> arguments) async {
     'compile',
     'exe',
     '${root.path}\\packages\\bao_remote\\bin\\bao_guard.dart',
+    // The guard resolves its data dir itself; it needs the same flavor as
+    // the GUI or it would read/write the upstream BaoCode's files.
+    if (pro) '-DBAOCODE_PRO=true',
     '-o',
     '${bundle.path}\\baocode-guard.exe',
   ], root.path);
   _checkBundle(bundle, const ['baocode-guard.exe', 'baocode-spawn.exe']);
+
+  if (pro) _recolorBaoThemes(bundle);
 
   _step('Compiling the installer');
   final iscc = _findIscc();
@@ -268,6 +332,7 @@ Future<void> main(List<String> arguments) async {
     '/DAppVersion=${version.full}',
     '/DOutDir=${installers.path}',
     '/DArch=$arch',
+    if (pro) '/DPro=1',
     if (channel) '/DEdition=-channel',
     '${root.path}\\tool\\baocode.iss',
   ], root.path);
@@ -289,7 +354,8 @@ Future<void> main(List<String> arguments) async {
 
   _step('Done');
   final installer = File(
-    '${installers.path}\\BaoCode-${version.marketing}-setup'
+    '${installers.path}\\${pro ? 'BaoCodePro' : 'BaoCode'}'
+    '-${version.marketing}-setup'
     '${arch == 'x64' ? '' : '-$arch'}${channel ? '-channel' : ''}.exe',
   );
   for (final file in [installer, ...servers]) {
@@ -478,13 +544,18 @@ String _findIscc() {
 Future<void> _run(
   String executable,
   List<String> arguments,
-  String workingDirectory,
-) async {
+  String workingDirectory, {
+  Map<String, String>? environment,
+}) async {
   stdout.writeln('  \$ $executable ${arguments.join(' ')}');
   final result = await Process.run(
     executable,
     arguments,
     workingDirectory: workingDirectory,
+    // Process.run replaces the whole environment; merge so PATH etc. survive.
+    environment: environment == null
+        ? null
+        : {...Platform.environment, ...environment},
     runInShell: executable == 'flutter',
   );
   final output = '${result.stdout}'.trim();

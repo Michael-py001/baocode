@@ -23,6 +23,22 @@
   #define Edition ""
 #endif
 
+; The Pro build (tool/build_windows.dart --pro) is a separate install beside
+; the upstream BaoCode. It gets its own AppId, folder, name and installer;
+; the shared protocol, context-menu, browser-host and PATH registrations are
+; skipped so it never takes over the upstream's (see the [Registry] section).
+; Presence of the Pro define means the Pro build (the build script passes
+; /DPro=1); absence means the upstream BaoCode.
+#ifdef Pro
+  #define ProductName "BaoCode Pro"
+  #define ProductAppId "{{C5C640ED-67FE-43DA-97D7-5A894A428AE0}"
+  #define ProductDir "BaoCodePro"
+#else
+  #define ProductName "BaoCode"
+  #define ProductAppId "{{6fdd732b-95c6-4c37-af6f-ff574358deb5}"
+  #define ProductDir "BaoCode"
+#endif
+
 ; The processor the bundle was built for (tool/build_windows.dart passes
 ; it): x64, or arm64, whose installer's name says so ("-arm64", before the
 ; edition's). The same app either way: one installs over the other.
@@ -47,16 +63,20 @@
 ; Base of the identity Windows uses for the installed app. It must not change
 ; between versions, or an upgrade installs beside the old one instead of over
 ; it.
-AppId={{6fdd732b-95c6-4c37-af6f-ff574358deb5}
-AppName=BaoCode
+AppId={#ProductAppId}
+AppName={#ProductName}
 AppVersion={#VersionNumber}
 AppPublisher=BaoCode
-AppVerName=BaoCode {#VersionNumber}
-DefaultDirName={autopf}\BaoCode
-DefaultGroupName=BaoCode
-UninstallDisplayName=BaoCode
+AppVerName={#ProductName} {#VersionNumber}
+DefaultDirName={autopf}\{#ProductDir}
+DefaultGroupName={#ProductName}
+UninstallDisplayName={#ProductName}
 UninstallDisplayIcon={app}\baocode.exe
+#ifdef Pro
+OutputBaseFilename=BaoCodePro-{#VersionNumber}-setup{#ArchSuffix}{#Edition}
+#else
 OutputBaseFilename=BaoCode-{#VersionNumber}-setup{#ArchSuffix}{#Edition}
+#endif
 OutputDir={#OutDir}
 ; What Explorer shows for the installer itself. Windows wants four numbers,
 ; where pubspec's version has three.
@@ -133,21 +153,24 @@ Type: files; Name: "{app}\baocode-browser-host.exe.*.old"
 Type: files; Name: "{app}\baocode-browser-host.exe.*.old"
 
 [Icons]
-Name: "{group}\BaoCode"; Filename: "{app}\baocode.exe"
+Name: "{group}\{#ProductName}"; Filename: "{app}\baocode.exe"
 Name: "{group}\{cm:UninstallProgram,BaoCode}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\BaoCode"; Filename: "{app}\baocode.exe"; Tasks: desktopicon
+Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\baocode.exe"; Tasks: desktopicon
 
 [Registry]
 ; Only when asked for. Which hive follows the install mode: a per-machine
 ; install writes the machine's PATH (HKLM), a per-user one the user's (HKCU).
 ; Writing HKCU while installing as admin would put the entry in whichever
 ; account elevated, which is not necessarily the one that runs the app.
+; Skipped for Pro: a PATH entry is shared with the upstream install.
+#ifndef Pro
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; \
   ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; \
   Tasks: addtopath; Check: IsAdminInstallMode and NeedsAddPath(ExpandConstant('{app}'), True)
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; \
   ValueData: "{olddata};{app}"; Tasks: addtopath; \
   Check: (not IsAdminInstallMode) and NeedsAddPath(ExpandConstant('{app}'), False)
+#endif
 
 ; baocode_wer.dll listed for Windows Error Reporting (windows/wer), as the
 ; app lists it for the user who runs it (hang_watchdog.cpp's
@@ -157,6 +180,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\RuntimeE
   ValueType: dword; ValueName: "{app}\baocode_wer.dll"; ValueData: 0; \
   Flags: uninsdeletevalue; Check: not IsAdminInstallMode
 
+; The Pro build registers nothing machine-wide: the PATH entry, baocode://
+; scheme, Explorer menus, browser native-messaging hosts and their cleanup
+; below are shared with the upstream install (fixed key names, last-writer
+; wins, uninstall of either removes them). Pro stays a standalone copy.
+#ifndef Pro
 ; Explorer's context menu, on a file, a folder and a folder's background,
 ; each in a new window: Open with BaoCode, a new agent in a narrow window of
 ; its own (a file in its composer; see AppWindows.openAgent), and Open with
@@ -279,6 +307,7 @@ Root: HKA; Subkey: "Software\Classes\Directory\shell\BaoCodeFastIde"; \
   ValueType: none; Tasks: not contextmenu; Flags: deletekey
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\BaoCodeFastIde"; \
   ValueType: none; Tasks: not contextmenu; Flags: deletekey
+#endif
 
 [Run]
 Filename: "{app}\baocode.exe"; Description: "{cm:LaunchProgram,BaoCode}"; \

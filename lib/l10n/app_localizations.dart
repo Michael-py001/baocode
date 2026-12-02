@@ -24750,6 +24750,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).'**
   String get generalSettingsAutoGuessEncodingDescription;
+
+  /// No description provided for @generalSettingsGuard.
+  ///
+  /// In en, this message translates to:
+  /// **'Resident Guard'**
+  String get generalSettingsGuard;
+
+  /// No description provided for @generalSettingsGuardDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the built-in agent and child processes in a separate guard process so a crash of the window cannot stop a running turn (Windows only). Turning it off runs everything in the app again; takes effect after BaoCode restarts.'**
+  String get generalSettingsGuardDescription;
 }
 
 class _AppLocalizationsDelegate

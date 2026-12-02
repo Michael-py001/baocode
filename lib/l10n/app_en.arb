@@ -9606,5 +9606,7 @@
     }
   },
   "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
-  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.)."
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
+  "generalSettingsGuard": "Resident Guard",
+  "generalSettingsGuardDescription": "Keep the built-in agent and child processes in a separate guard process so a crash of the window cannot stop a running turn (Windows only). Turning it off runs everything in the app again; takes effect after BaoCode restarts."
 }

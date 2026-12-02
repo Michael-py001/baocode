@@ -149,7 +149,11 @@ static std::optional<bool> g_dark_appearance;
 
 /// Where the windows' blur is kept (SetWindowBlur), as the app's other
 /// words for the next start (see app_windows.cpp).
+#ifdef BAOCODE_PRO
+constexpr wchar_t kSettingsKey[] = L"Software\\BaoCodePro";
+#else
 constexpr wchar_t kSettingsKey[] = L"Software\\BaoCode";
+#endif
 constexpr wchar_t kWindowBlurValue[] = L"WindowBlur";
 static std::optional<bool> g_window_blur;
 

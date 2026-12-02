@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../build_flavor.dart' show BuildFlavor;
 import '../../ide/ide_button.dart';
 import '../../l10n/l10n.dart';
 import '../../link/link_host.dart';
@@ -64,7 +65,7 @@ class AboutSettingsPage extends StatelessWidget {
                     textBaseline: TextBaseline.alphabetic,
                     children: [
                       Text(
-                        'BaoCode',
+                        BuildFlavor.appName,
                         style: TextStyle(
                           color: AppColors.textPrimary,
                           fontSize: 17,

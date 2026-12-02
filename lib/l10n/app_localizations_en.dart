@@ -15273,4 +15273,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
+
+  @override
+  String get generalSettingsGuard => 'Resident Guard';
+
+  @override
+  String get generalSettingsGuardDescription =>
+      'Keep the built-in agent and child processes in a separate guard process so a crash of the window cannot stop a running turn (Windows only). Turning it off runs everything in the app again; takes effect after BaoCode restarts.';
 }

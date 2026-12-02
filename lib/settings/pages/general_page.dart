@@ -19,6 +19,7 @@ import '../../ide/ide_menu.dart';
 import '../../ide/ide_notifications.dart' show IdeSeverity;
 import '../../kernel/claude_code/claude_core_setting.dart';
 import '../../kernel/claude_code/claude_path_setting.dart';
+import '../../kernel/claude_code/guard_setting.dart' show GuardSetting;
 import '../../kernel/commit_attribution.dart';
 import '../../kernel/prompt_suggestions.dart';
 import '../../chat/composer/composer_polish.dart' show ComposerPolishSetting;
@@ -503,6 +504,17 @@ class GeneralSettingsPage extends StatelessWidget {
                   onChanged: (on) => _write(
                     LiveTurnStatsSetting.settingKey,
                     on ? null : LiveTurnStatsSetting.off,
+                  ),
+                ),
+                SettingsSwitchRow(
+                  label: l10n.generalSettingsGuard,
+                  description: l10n.generalSettingsGuardDescription,
+                  value: GuardSetting.enabled(
+                    settings?[GuardSetting.settingKey],
+                  ),
+                  onChanged: (on) => _write(
+                    GuardSetting.settingKey,
+                    on ? null : GuardSetting.off,
                   ),
                 ),
               ],
