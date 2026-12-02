@@ -190,23 +190,33 @@ class GuardSession {
   /// Returns true when a live engine was reattached, false when the caller
   /// must create a fresh session (no engine, or closed).
   bool reattach(void Function(Map<String, Object?> message) newSend) {
-    if (_closed || _engine == null) return false;
+    final engine = _engine;
+    if (_closed || engine == null) return false;
     send = newSend;
     replayPending();
+    // A GUI that arrives while a turn runs has no way of knowing: the
+    // engine's next message may be half a minute away, and until then the
+    // stop button and the thread list show nothing happening.
+    if (engine.busy) {
+      send({
+        'type': 'system',
+        'subtype': 'session_state_changed',
+        'state': 'running',
+        'sessionId': sessionId,
+      });
+    }
     return true;
   }
 
-  /// The GUI reopened this session with fresh launch options. A provider's
-  /// local model proxy (ANTHROPIC_BASE_URL and its token) is made anew each
-  /// GUI run, so the env frozen into the session at creation is stale after
-  /// a restart.
+  /// The GUI reopened this session with fresh launch options. The env of a
+  /// GUI run (ANTHROPIC_BASE_URL and its token) may be stale after a
+  /// restart, though the proxy now takes the same port and token it had.
   ///
   /// The settings are laid over the live engine and its cached client
-  /// dropped, so the next request resolves the current proxy — but a turn
-  /// already in flight holds the client it started with. The engine is
-  /// rebuilt when the endpoint actually changed: that is the only way a turn
-  /// left waiting on a dead port can finish, and rebuilding from the
-  /// transcript is what [rebuild] already does for a failed turn.
+  /// dropped, so the next request resolves the current proxy, and a turn
+  /// already running keeps running. Only an endpoint that really changed
+  /// costs the turn: a turn waiting on a port nothing answers on would
+  /// never finish, so the engine is reopened on the new one.
   Future<void> refreshOptions(EngineOptions fresh) async {
     final engine = _engine;
     if (_closed || engine == null) {
@@ -231,7 +241,7 @@ class GuardSession {
     if (after.isNotEmpty && after != before) {
       // A turn waiting on the old endpoint will never hear back from it.
       await reopen();
-      log('session $sessionId rebuilt for the new endpoint');
+      log('session $sessionId reopened for the new endpoint');
     }
   }
 
@@ -277,6 +287,16 @@ class GuardSession {
     if (old != null) await old.close().catchError((Object _) {});
     _rebuilding = false;
     _open(continueTurn: continueTurn);
+    // What was running was dropped with the old engine, and the new one is
+    // idle until the user (or the nudge) gives it something: said at once,
+    // so a GUI that reopened the session does not wait on its next message
+    // to find the turn gone.
+    send({
+      'type': 'system',
+      'subtype': 'session_state_changed',
+      'state': 'idle',
+      'sessionId': sessionId,
+    });
     log(
       'session $sessionId ${continueTurn ? 'rebuilt' : 'reopened'} '
       '(attempt $_rebuilds)',

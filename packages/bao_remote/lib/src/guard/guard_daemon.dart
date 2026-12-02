@@ -180,9 +180,9 @@ class GuardDaemon {
       // it: that would interrupt the running turn and lose in-memory state.
       final existing = _sessions[id];
       if (existing != null && existing.reattach(_sessionSend)) {
-        // The GUI reopened it with a fresh proxy endpoint: refresh the engine
-        // env (ANTHROPIC_BASE_URL/token change every GUI run) before it is
-        // used again, otherwise a resumed session keeps calling a dead port.
+        // The GUI reopened it with the endpoint it launches with: taken over
+        // the live engine (the port and token are the ones it had, so the
+        // turn running keeps running) before the session is used again.
         await existing.refreshOptions(options);
         return {'id': id, 'reused': true};
       }

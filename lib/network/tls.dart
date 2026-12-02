@@ -62,11 +62,82 @@ Future<String>? _pem;
 Future<String> _readSystemCertificates() async {
   try {
     if (Platform.isMacOS) return await _macOsCertificates();
-    if (Platform.isWindows) return await _windowsCertificates();
+    if (Platform.isWindows) return await _windowsCertificatesCached();
     return await _linuxCertificates();
   } on Object catch (error) {
     debugPrint('System certificates not read: $error');
     return '';
+  }
+}
+
+/// The Windows roots as last read, when they can still be taken as read.
+///
+/// Reading them is PowerShell's own startup (a second, on a machine busy
+/// with an agent far longer), and every session wait on it before its first
+/// request: the GUI at start, and the guard whenever it opens a session.
+/// The store changes rarely — an installer adds a root, and the file's age
+/// on those keys catches that — so it is kept beside the other state.
+Future<String> _windowsCertificatesCached() async {
+  final file = _certificateCache();
+  final cached = _readCertificateCache(file);
+  if (cached != null) return cached;
+  final pem = await _windowsCertificates();
+  if (pem.isNotEmpty) _writeCertificateCache(file, pem);
+  return pem;
+}
+
+/// Where the roots read are kept; null where the app has no data folder
+/// (tests) or the platform has its own store to ask cheaply.
+File? _certificateCache() {
+  try {
+    return File(p.join(DataDirectory.current.path, 'state', 'roots.pem'));
+  } on Object {
+    return null;
+  }
+}
+
+String? _readCertificateCache(File? file) {
+  if (file == null || !file.existsSync()) return null;
+  try {
+    if (file.lengthSync() < 1024) return null;
+    final cached = file.lastModifiedSync();
+    // Read again after a day, whatever else says: a root installed since is
+    // trusted from then on, and one slow start a day is nothing beside one
+    // at every start.
+    if (DateTime.now().difference(cached) > _rootsCacheFor) return null;
+    // A root installed a moment ago: the hives are written through when one
+    // is, and their stamps are a file's to read, unlike asking PowerShell
+    // what the store holds.
+    for (final hive in _hives()) {
+      if (hive.lastModifiedSync().isAfter(cached)) return null;
+    }
+    return file.readAsStringSync();
+  } on Object {
+    return null;
+  }
+}
+
+/// How long the roots read are taken as read.
+const _rootsCacheFor = Duration(hours: 24);
+
+/// The registry hives the root store lives in: the machine's and the
+/// user's (a CA installed for one user goes in the second).
+List<File> _hives() {
+  final windows = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+  final profile = Platform.environment['USERPROFILE'];
+  return [
+    File(p.join(windows, 'System32', 'config', 'SOFTWARE')),
+    if (profile != null) File(p.join(profile, 'NTUSER.DAT')),
+  ].where((file) => file.existsSync()).toList();
+}
+
+void _writeCertificateCache(File? file, String pem) {
+  if (file == null) return;
+  try {
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(pem, flush: true);
+  } on Object {
+    // The next run reads the store again: slower, still right.
   }
 }
 

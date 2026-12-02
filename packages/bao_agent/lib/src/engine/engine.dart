@@ -297,6 +297,12 @@ class AgentEngine {
   /// Whether the session has been ended.
   bool get closed => _closed;
 
+  /// Whether a turn runs right now. A host that reattaches to a live engine
+  /// (the guard, when its GUI comes back) is told at once, so its stop
+  /// button and thread list say so rather than on the engine's next message,
+  /// which may be half a minute of thinking away.
+  bool get busy => _turn != null;
+
   /// Completes once the session has ended (closed by the host, or by
   /// `end_session`).
   Future<void> get done => _done.future;
